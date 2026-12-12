@@ -1,0 +1,8 @@
+{
+  "vars": { "InternalDomain": "internal.example.com" },
+  "images": {
+    "orders": { "families": ["orders", "orders-migrate", "orders-ops"], "desired_count": 1 },
+    "billing": { "families": ["billing", "billing-migrate"], "desired_count": 1 },
+    "db-bootstrap": { "families": ["db-bootstrap-main"] }
+  }
+}

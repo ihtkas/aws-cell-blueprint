@@ -1,0 +1,37 @@
+{
+  "family": "{{.Env}}-orders",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-orders-exec",
+  "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-tasks/{{.Env}}-orders-task",
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "image": "{{.Image}}",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "command": ["serve"],
+      "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
+      "environment": [
+        { "name": "APP_ENV", "value": "{{.Env}}" },
+        { "name": "PORT", "value": "8080" },
+        { "name": "SECRET_PARTS", "value": "{{.Env}}/apps/orders-1" },
+        { "name": "DB_SECRET_ID", "value": "{{.Env}}/db/orders/app" },
+        { "name": "S2S_CALLERS", "value": "billing" },
+        { "name": "QUEUE_URL", "value": "https://sqs.{{.Region}}.amazonaws.com/{{.AccountID}}/{{.Env}}-billing-events" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/{{.Env}}-orders",
+          "awslogs-region": "{{.Region}}",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ],
+  "tags": [{ "key": "cell:security-group", "value": "{{.Env}}-orders" }]
+}

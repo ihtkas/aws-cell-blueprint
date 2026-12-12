@@ -1,0 +1,32 @@
+{
+  "family": "{{.Env}}-db-bootstrap-main",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-db-bootstrap-main-exec",
+  "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-ops/{{.Env}}-db-bootstrap-main-task",
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "image": "{{.Image}}",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "environment": [
+        { "name": "APP_ENV", "value": "{{.Env}}" },
+        { "name": "DB_INSTANCE", "value": "{{.Env}}-main" },
+        { "name": "SERVICES", "value": "orders,billing" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/{{.Env}}-db-bootstrap-main",
+          "awslogs-region": "{{.Region}}",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ],
+  "tags": [{ "key": "cell:security-group", "value": "{{.Env}}-db-bootstrap-main" }]
+}
