@@ -141,7 +141,8 @@ an Elastic IP, the S3 gateway endpoint, the Cloudflare prefix list, the public
 ALB with its certificate and Cloudflare records, the internal ALB with its
 wildcard certificate and private zone, the cluster, the SNS alert topic, the
 `db-bootstrap` repository, the GitHub OIDC provider and CI roles
-(`github.tf`), and calls the modules below with `for_each`.
+(`github.tf`, which also outputs `github_role_arns`), and calls the modules
+below with `for_each`.
 
 ### Module interfaces
 
@@ -217,6 +218,7 @@ Every task gets these environment variables from its template:
 | `S2S_CALLERS` | Comma-separated services allowed to call this one |
 | `QUEUE_URL` | The queue a worker reads, or a producer sends to |
 | `ORDERS_URL` | Base URL of orders, for its callers |
+| `DB_INSTANCE`, `SERVICES` | For `db-bootstrap`: the RDS identifier, and the services placed on it |
 
 A database user secret holds `engine`, `host`, `port`, `username`,
 `password` and `dbname`, the format Secrets Manager rotation uses.
@@ -239,7 +241,7 @@ the signed callee is itself.
   "vars": { "InternalDomain": "internal.example.com" },
   "images": {
     "orders": { "families": ["orders", "orders-migrate", "orders-ops"], "desired_count": 1 },
-    "billing": { "families": ["billing", "billing-migrate", "billing-ops"], "desired_count": 1 },
+    "billing": { "families": ["billing", "billing-migrate"], "desired_count": 1 },
     "db-bootstrap": { "families": ["db-bootstrap-main"] }
   }
 }

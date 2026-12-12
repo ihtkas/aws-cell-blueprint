@@ -26,6 +26,8 @@ carry over to other setups.
   on GitHub Team, one-off jobs, and how the automation is tested.
 - [Security](docs/security.md): egress allow-list, guardrails, origin lock,
   database access, backups.
+- [Build](docs/build.md): how the code is laid out, its names and
+  conventions, and how the Terraform roots are applied.
 
 ## License
 

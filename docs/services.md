@@ -30,7 +30,7 @@ settings each module applies; this doc describes how they combine.
 
 | Module | Creates, per instance | Takes |
 |---|---|---|
-| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops and `migrate` task roles; empty secrets for its database users | Name, CPU and memory, container port, public routes, callers allowed, queues it sends to, number of secret parts, which instance holds its database |
+| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops and `migrate` task roles; empty secrets for its database users | Name, CPU and memory, container port, public routes, callers allowed, number of secret parts, which instance holds its database |
 | `db-instance` | RDS instance, parameter group, KMS key, subnet group, security group, Postgres log export, `db-bootstrap` task role | Instance class, storage; the services placed on it come from their own values |
 | `queue` | SQS queue and DLQ, queue policy, DLQ alarm | Consumer service, producer services, visibility timeout |
 | `internal-routes` | Listener rule, target group and private DNS record on the shared internal ALB | Service, callers allowed |
@@ -43,7 +43,6 @@ Each environment's root holds the list and calls the modules with
 services = {
   orders  = { cpu = 512, memory = 1024, port = 8080,
               public_paths = ["/orders/*"], callers = ["billing"],
-              sends_to = ["billing-events"],
               db_instance = "main" }
   billing = { cpu = 256, memory = 512, port = 8080, db_instance = "main" }
 }
@@ -102,7 +101,9 @@ What sharing costs:
 
 ## Queues
 
-One SQS standard queue per consumer, each with its own DLQ. The consumer's
+One SQS standard queue per consumer, each with its own DLQ. The queue's
+values list its producers, so the consumer, which owns the queue, declares
+who may send to it. The consumer's
 task role may receive, delete and change visibility on it; each listed
 producer's task role may only send. One service can consume several queues,
 each listed separately.

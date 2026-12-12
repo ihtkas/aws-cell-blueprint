@@ -326,21 +326,24 @@ Dependabot opens a PR for each new version, and it is reviewed with its plan:
 
 From an empty AWS organization:
 
-1. In the management account, signed in as root with MFA: create the
-   organization and the staging and prod accounts with Terraform, and turn on
-   centralized root access. Organizations creates
-   `OrganizationAccountAccessRole` in each member account; use it for the
-   first applies there.
-2. In the console: turn on the organization instance of IAM Identity Center
-   in `ap-southeast-1`. AWS has no API for this step. Then create permission
-   sets and assignments in Terraform, and use SSO from here on.
-3. Delete `OrganizationAccountAccessRole` from each member account once the
-   SSO admin permission set works. It is a standing admin path otherwise.
-4. Create each account's state bucket with a small bootstrap root, then move
-   that root's state into the bucket.
+1. In the management account, signed in as root with MFA: create its state
+   bucket with the `bootstrap` root, then move that root's state into the
+   bucket (see [Build](build.md#terraform)).
+2. Still there: create the organization and the staging and prod accounts
+   with the `management` root, and turn on centralized root access.
+   Organizations creates `OrganizationAccountAccessRole` in each member
+   account; use it for the first applies there.
+3. In the console: turn on the organization instance of IAM Identity Center
+   in `ap-southeast-1`. AWS has no API for this step. Then apply the
+   `identity` root for groups, permission sets and assignments, and use SSO
+   from here on.
+4. Create the staging and prod state buckets with the `bootstrap` root, the
+   same way as in step 1. Then delete `OrganizationAccountAccessRole` from
+   each member account once the SSO admin permission set works. It is a
+   standing admin path otherwise.
 5. Apply each account's cell: network, ALB, ACM, ECR, ECS cluster and
    services at zero tasks, roles, queue, database, alarms. Then apply the
-   `cloudflare-zone` root.
+   `cloudflare-zone` root, whose state lives in the management account.
 6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`
    and `prod-ops` environments with their branch policies; each role's ARN as
    an environment variable, from the apply's outputs; the `main` ruleset and
