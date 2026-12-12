@@ -107,9 +107,12 @@ drops the public listener.
 
 RDS already rotates the master secret every 7 days. The migration, app and
 ops passwords rotate with Secrets Manager's alternating-users strategy: it
-keeps two database users per role and changes the one not in use. ECS reads a
-secret only when a task starts, so a running task keeps working until its next
-deploy. A single-user rotation would break running tasks.
+keeps two database users per role and changes the one not in use. A task
+reads its secret at start, and the user it read stays valid until the next
+rotation, so running tasks keep working; a service reads the secret again
+when a database login fails. A single-user rotation would break running
+tasks. This is why each database user keeps its own secret, outside the
+service's JSON sequence.
 
 ## R12: backups out of the blast radius
 

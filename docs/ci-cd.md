@@ -13,7 +13,7 @@ How code and one-off jobs reach the cell, and how that automation is tested.
 | R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with prod environments locked to main (GitHub Team) | 0 |
 | R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan before deploy, deploy by digest, ECS rollback on failure; only `main` can write to the prod repository | 0 |
 | R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a reviewed workflow that someone runs by hand | 0 |
-| R8 | Recurring jobs | EventBridge Scheduler to the same ops task definition | 0 or later |
+| R8 | Recurring jobs | A GitHub scheduled workflow per job, running the same ops task; EventBridge Scheduler later | 0 |
 
 ## R4 to R6: deploys from GitHub-hosted runners
 
@@ -232,8 +232,8 @@ it wants on each run. Staging runs can stay as plain manual runs.
 
 Credentials and access:
 
-- ECS injects the job's database secret from Secrets Manager into the task at
-  start. GitHub never sees it.
+- The job reads its database secret from Secrets Manager with its task role
+  at start. GitHub never sees it.
 - ECS Exec stays off in prod, so there is no interactive path around this flow.
 
 Each run leaves this audit trail:
@@ -245,11 +245,41 @@ Each run leaves this audit trail:
 - the task's logs in CloudWatch,
 - Postgres connection logs, exported to CloudWatch.
 
-Recurring jobs use EventBridge Scheduler targeting the same ops task definition.
-Use Step Functions only when a job has several steps with retries or fan-out.
-Avoid GitHub cron for prod jobs: its timing isn't guaranteed, and it gives CI
-standing prod access. Schema migrations run as a one-off task in every
-deploy, before the service update.
+Schema migrations run as a one-off task in every deploy, before the service
+update.
+
+### Recurring jobs
+
+A recurring job is an ops workflow with a `schedule` trigger, such as
+`cron: "17 2 * * *"`, beside or instead of `workflow_dispatch`. It runs the
+same steps as a manual run, in the same `staging-ops` or `prod-ops`
+environment and role. The schedule and the job's fixed arguments live in the
+workflow file, so both are reviewed like code.
+
+What to accept with it:
+
+- **Timing isn't guaranteed.** GitHub starts scheduled runs late under load,
+  worst at the top of the hour, and may drop a run entirely. Pick odd minutes
+  such as `:17`, and use it only for jobs where a late or skipped run is
+  harmless, such as cleanups, reports and re-syncs that catch up on the next
+  run.
+- **Shortest interval is 5 minutes.**
+- **It runs the latest `main`**, which suits the main-only `prod-ops`
+  environment.
+- **No person starts it.** The job and its schedule were reviewed, but each
+  run happens on its own. It must be safe to run twice, and alarms on its
+  failures matter more than for manual runs.
+- **Runner minutes** are spent while the workflow waits for the task to
+  finish.
+- **In a public repo**, GitHub turns schedules off after 60 days without repo
+  activity.
+
+**Enhancement later: EventBridge Scheduler.** An AWS schedule per job calls
+`RunTask` on time, with retries and no runner minutes, through a Scheduler
+role with `ecs:RunTask` on the ops families and `iam:PassRole` on their roles.
+Move a job there when it must run on time or must not be skipped, such as an
+ERP pull with a deadline. Use Step Functions only when a job has several
+steps with retries or fan-out.
 
 ## Testing the automation
 

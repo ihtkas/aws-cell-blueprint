@@ -21,14 +21,14 @@ settings each module applies; this doc describes how they combine.
   statement, or, for a call, an entry in the callee's list of allowed
   callers, checked by the callee (see below). Nothing else opens a path.
 - **Names carry the owner.** Resources are named `<env>-<service>-<name>`,
-  and secrets live under `<env>/<service>/`. Each execution role reads only
-  its own service's prefix.
+  A service's secrets are `<env>/apps/<service>-1`, `-2` and so on, and its
+  task role reads only those and its own database users' secrets.
 
 ## Modules
 
 | Module | Creates, per instance | Takes |
 |---|---|---|
-| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops task role; `migrate` and `db-bootstrap` task roles when it owns a database | Name, CPU and memory, container port, public routes, callers allowed, queues it sends to, secrets it reads |
+| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops task role; `migrate` and `db-bootstrap` task roles when it owns a database | Name, CPU and memory, container port, public routes, callers allowed, queues it sends to, number of secret parts |
 | `database` | RDS instance, parameter group, KMS key, subnet group, security group, Postgres log export, empty secrets for its users | Owner service, other services sharing it as tenants, instance class, storage |
 | `queue` | SQS queue and DLQ, queue policy, DLQ alarm | Consumer service, producer services, visibility timeout |
 | `internal-routes` | Listener rule, target group and private DNS record on the shared internal ALB | Service, callers allowed |
@@ -79,6 +79,28 @@ One SQS standard queue per consumer, each with its own DLQ. The consumer's
 task role may receive, delete and change visibility on it; each listed
 producer's task role may only send. One service can consume several queues,
 each listed separately.
+
+## Secrets
+
+Each service has one sequence of JSON secrets, not one secret per use:
+`<env>/apps/<service>-1`, then `-2` and so on. A new part is added only when
+the last one nears Secrets Manager's 64 KB limit per value, so most services
+have one secret, at $0.40 a month.
+
+- The task definition lists the part names in `SECRET_PARTS`.
+- At start the service fetches them in one `BatchGetSecretValue` call with
+  that list, merges the JSON objects into one, and uses the result.
+- It refuses to start if a part is missing, isn't a JSON object, or repeats a
+  key from another part.
+- Passing the names avoids `ListSecrets`, which can't be limited to one
+  service and would show every secret name in the account.
+- A changed value takes effect when the service next starts; a deploy or
+  `aws ecs update-service --force-new-deployment` restarts it.
+
+Database users are the exception. Each keeps its own secret,
+`<env>/db/<database>/<user>`, in the format Secrets Manager's rotation
+expects, and the master secret stays with RDS. Merging them into the
+sequence would rule out automatic rotation.
 
 ## Calls between services
 

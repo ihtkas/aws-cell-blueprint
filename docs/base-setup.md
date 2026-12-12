@@ -40,7 +40,7 @@ Phase 0; **later** = not needed for Phase 0.
 |---|---|---|---|---|
 | Accounts | AWS Organizations | Three accounts, centralized root access | Base | design |
 | Accounts | IAM Identity Center | People signing in to AWS | Base | detail: permission sets |
-| Accounts | IAM | Task, execution and Scheduler roles; GitHub OIDC provider and CI roles | Base, CI/CD | design |
+| Accounts | IAM | Task and execution roles; GitHub OIDC provider and CI roles | Base, CI/CD | design |
 | Network | VPC, subnets, internet gateway, route tables | Public subnets for the ALB and NAT, private subnets for tasks and the database | Base | detail: subnet layout and CIDRs |
 | Network | NAT gateway, Elastic IP | Outbound calls with a stable address | Base | design |
 | Network | S3 gateway endpoint | Image layers and S3 without NAT | Base | design |
@@ -53,7 +53,7 @@ Phase 0; **later** = not needed for Phase 0.
 | Traffic between services | One internal ALB, Route 53 private hosted zone | HTTPS calls between services; callers checked by each service | Services | design |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
 | Data | RDS for PostgreSQL | One instance per data owner, on a Graviton class, TLS required | Base, Services | detail: instance, storage, backup retention |
-| Data | Secrets Manager | Database users, LLM API key, partner ERP credentials | Base, CI/CD | design; detail: who loads the LLM and ERP values |
+| Data | Secrets Manager | One sequence of JSON secrets per service; one secret per database user | Base, Services | design; detail: who loads the LLM and ERP values |
 | Data | KMS | Encryption for RDS, secrets, logs, state | Base | design: customer-managed key for RDS, AWS-managed keys elsewhere |
 | Data | S3 | Terraform state | Base | design |
 | Operations | CloudWatch Logs | Task logs and Postgres logs, 180 days | Base, CI/CD | design |
@@ -61,7 +61,8 @@ Phase 0; **later** = not needed for Phase 0.
 | Operations | Amazon Q Developer in chat applications | Delivers SNS alerts to Slack | Base | later |
 | Operations | SQS standard queues, each with a DLQ | One queue per consumer service | Base, Services | design |
 | Operations | AWS Budgets | Alert on unexpected spend | — | missing |
-| Jobs | EventBridge Scheduler | Recurring ops jobs | CI/CD | design |
+| Jobs | GitHub scheduled workflows | Recurring ops jobs, where late or skipped runs are harmless | CI/CD | design |
+| Jobs | EventBridge Scheduler | Recurring ops jobs that must run on time | CI/CD | later |
 | Security | Route 53 Resolver DNS Firewall | Egress allow-list | Security | enhancement |
 | Security | Service control policies | Region lock; protect the trail and GuardDuty | Security | enhancement |
 | Security | CloudTrail (organization trail) | 180-day record of every API call, kept in the management account. Until then, CloudTrail event history keeps 90 days | Security | enhancement |
@@ -226,7 +227,8 @@ hosted ARM64 runners.
   instance exports its `postgresql` log to CloudWatch, kept 180 days. RDS
   itself keeps logs only a few days.
 - **Safety:** deletion protection on, and a final snapshot on delete.
-- **Users,** each with its own secret in Secrets Manager:
+- **Users,** each with its own secret, `<env>/db/<database>/<user>`, in the
+  format Secrets Manager's rotation expects:
 
 | User | Used by | Rights |
 |---|---|---|
@@ -248,15 +250,16 @@ family, kept 180 days.
 
 | Family | Task role | Execution role |
 |---|---|---|
-| `api` | `sqs:SendMessage` on the queue | Pull from this account's ECR repository; write to its own log group; read its own secrets: app database user, LLM key |
-| `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue | Same, with the worker's secrets: app database user, ERP credentials |
-| `migrate` | None | Same, with the migration user's secret |
-| `db-bootstrap` | `secretsmanager:PutSecretValue` on the migration, app and ops secrets | Same, with the master secret |
-| Ops jobs | None by default; added per job | Same, with the ops user's secret |
+| `api` | `sqs:SendMessage` on the queue; read `<env>/apps/api-*` and the app database user's secret | Pull from its own ECR repository; write to its own log group |
+| `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue; read `<env>/apps/worker-*` and the app database user's secret | Same |
+| `migrate` | Read the migration user's secret | Same |
+| `db-bootstrap` | Read the master secret; `secretsmanager:PutSecretValue` on the migration, app and ops secrets | Same |
+| Ops jobs | Read the ops user's secret; more per job | Same |
 
-Secrets use the AWS-managed key, so the execution roles need no KMS rights.
-EventBridge Scheduler gets its own role: `ecs:RunTask` on the ops families,
-and `iam:PassRole` on their roles.
+Each task reads its own secrets at start with its task role
+([Services](services.md#secrets)); ECS injects none, so execution roles hold
+no secret rights. Secrets use the AWS-managed key, so no role needs KMS
+rights.
 
 Terraform creates the cluster, the services and these roles. It doesn't own
 the task definitions after the first one: CI registers every new revision from
