@@ -28,7 +28,15 @@ jobs:
     env:
       IMAGE: ${{ inputs.image }}
       TAG: sha-${{ github.sha }}
+      DEPLOY_TO: ${{ inputs.deploy_to }}
+      REF: ${{ github.ref }}
     steps:
+      - name: prod deploys only from main
+        run: |
+          if [ "$DEPLOY_TO" = prod ] && [ "$REF" != refs/heads/main ]; then
+            echo "deploy_to prod needs the main branch" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -69,7 +77,7 @@ jobs:
 
   deploy:
     needs: build
-    if: inputs.deploy_to == 'staging' || (inputs.deploy_to == 'prod' && github.ref == 'refs/heads/main')
+    if: inputs.deploy_to != 'none'
     permissions:
       contents: read
       id-token: write
