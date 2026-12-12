@@ -9,7 +9,7 @@ A blueprint for a small team running one secure, audit-ready AWS cell:
 - An egress allow-list that is enforced.
 - A two-person rule for prod deploys and prod scripts, on GitHub Team.
 - Reviewed, least-privilege one-off jobs and backfills.
-- A multi-account baseline built on Control Tower.
+- A three-account baseline on AWS Organizations, in Terraform.
 
 The first version is shaped by one concrete set of requirements: a Singapore
 (`ap-southeast-1`) cell serving regulated partners. The patterns are meant to
@@ -17,9 +17,12 @@ carry over to other setups.
 
 ## Contents
 
-- [Requirements and recommendations](docs/requirements-and-recommendations.md):
-  what the design needs, the options considered with costs, and the decisions
-  still open.
+- [Base setup](docs/base-setup.md): accounts, network, load balancer and
+  state; the full list of services, and the pieces still missing.
+- [CI/CD](docs/ci-cd.md): OIDC roles, the deploy pipeline, the prod approval
+  on GitHub Team, one-off jobs, and how the automation is tested.
+- [Security](docs/security.md): egress allow-list, guardrails, origin lock,
+  database access, backups.
 
 ## License
 

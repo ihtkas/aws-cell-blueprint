@@ -1,7 +1,7 @@
 # aws-cell-blueprint
 
 A public, org-neutral blueprint for one secure, audit-ready AWS cell. Design
-and open decisions: `docs/requirements-and-recommendations.md`. Which
+and open decisions: `docs/base-setup.md`, `docs/ci-cd.md`, `docs/security.md`. Which
 automation gets built is still a draft. Don't build any until it's agreed.
 
 ## Stack

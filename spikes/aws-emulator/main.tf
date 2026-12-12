@@ -18,15 +18,22 @@ provider "aws" {
 }
 
 locals {
-  name        = "cell-spike"
-  github_org  = "example-org"
-  github_repo = "example-app"
-  cloudflare_ipv4 = ["173.245.48.0/20", "103.21.244.0/22", "104.16.0.0/13"]
+  name             = "cell-spike"
+  github_org       = "example-org"
+  github_repo      = "example-app"
+  cloudflare_ipv4  = ["173.245.48.0/20", "103.21.244.0/22", "104.16.0.0/13"]
+  ecr_layer_bucket = "prod-ap-southeast-1-starport-layer-bucket"
   egress_allow = [
     "api.llm.example.com.",
     "otel.tracing.example.com.",
     "erp.partner.example.com.",
-    "*.amazonaws.com.",
+    "api.ecr.ap-southeast-1.amazonaws.com.",
+    "${data.aws_caller_identity.current.account_id}.dkr.ecr.ap-southeast-1.amazonaws.com.",
+    "${local.ecr_layer_bucket}.s3.ap-southeast-1.amazonaws.com.",
+    "logs.ap-southeast-1.amazonaws.com.",
+    "secretsmanager.ap-southeast-1.amazonaws.com.",
+    "sts.ap-southeast-1.amazonaws.com.",
+    "kms.ap-southeast-1.amazonaws.com.",
   ]
 }
 
@@ -121,6 +128,24 @@ resource "aws_vpc_endpoint" "s3" {
   service_name      = "com.amazonaws.ap-southeast-1.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:ResourceAccount" = data.aws_caller_identity.current.account_id } }
+      },
+      {
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "s3:GetObject"
+        Resource  = "arn:aws:s3:::${local.ecr_layer_bucket}/*"
+      },
+    ]
+  })
 }
 
 # security groups (R9 partial)
@@ -223,11 +248,13 @@ resource "aws_route53_resolver_firewall_rule_group" "egress" {
 }
 
 resource "aws_route53_resolver_firewall_rule" "allow" {
-  name                    = "allow-listed"
-  action                  = "ALLOW"
-  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.allow.id
-  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.egress.id
-  priority                = 100
+  name   = "allow-listed"
+  action = "ALLOW"
+  # Without this, a CNAME target outside the list hits the block-all rule.
+  firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"
+  firewall_domain_list_id            = aws_route53_resolver_firewall_domain_list.allow.id
+  firewall_rule_group_id             = aws_route53_resolver_firewall_rule_group.egress.id
+  priority                           = 100
 }
 
 resource "aws_route53_resolver_firewall_rule" "block_rest" {
