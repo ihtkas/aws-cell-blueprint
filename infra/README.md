@@ -46,6 +46,8 @@ or the `CellAdmin` permission set. Once `CellAdmin` works, delete
 
 ## 6. Environment roots, then `cloudflare-zone`
 
-Apply `envs/staging` and `envs/prod` in their accounts. Then apply
+Apply `envs/staging` and `envs/prod` in their accounts, with
+`CLOUDFLARE_API_TOKEN` set to a token that can edit DNS in the zone: each
+creates its ACM validation records and its public hostname. Then apply
 `cloudflare-zone` with the management account's bucket and
 `CLOUDFLARE_API_TOKEN` set to the zone-scoped token.
