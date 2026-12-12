@@ -4,3 +4,4 @@
 *.tfvars
 !*.tfvars.example
 .DS_Store
+local_override.tf
