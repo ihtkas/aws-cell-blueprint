@@ -157,7 +157,10 @@ ACM, in each account:
 ALB:
 
 - One HTTPS listener on 443 with the ACM certificate and the
-  `ELBSecurityPolicy-TLS13-1-2-2021-06` policy, which allows TLS 1.2 and 1.3.
+  `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` policy: TLS 1.2 and 1.3, only
+  ECDHE AES-GCM suites on TLS 1.2, and post-quantum hybrid key exchange on
+  TLS 1.3. Only Cloudflare connects to the ALB, so the short cipher list
+  costs nothing.
 - No listener on port 80. Cloudflare redirects HTTP to HTTPS at the edge.
 
 Cloudflare zone settings, in Terraform:
