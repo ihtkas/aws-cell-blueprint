@@ -59,7 +59,7 @@ How the lock works:
 | `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImages` and `DescribeImageScanFindings`; `ecs:RegisterTaskDefinition` and `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
 | `gha-deploy-prod` | Prod | production (main only) | The same as staging, scoped to prod |
 | `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
-| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
+| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles. The workflow prints where the task logs are; reading them needs SSO |
 | `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
 
 PassRole is the sensitive right. A role that can register task definitions can

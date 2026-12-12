@@ -155,11 +155,11 @@ below with `for_each`.
 | `target_group_arns` | Target groups to register with, from the route modules |
 | `alb_security_group_ids` | ALBs in front of it: the service allows ingress from them, and adds their egress to it |
 | `secret_parts` | Number of `<env>/apps/<svc>-N` secrets, at least 1 |
+| `has_db` | Whether the service has a database. A flag, because the instance's group id isn't known until apply |
 | `db_security_group_id` | The instance's group, or null when the service has no database |
 | `ecr_keep_images` | |
 
-Outputs: `security_group_id`, `task_role_name`, `task_role_arn`,
-`db_secret_arns` (empty without a database).
+Outputs: `security_group_id`, `task_role_name`, `task_role_arn`.
 
 It creates the repository and its lifecycle policy, log groups, roles,
 security group, empty secrets, a placeholder task definition (image
@@ -187,6 +187,10 @@ the same way.
 group, security group, log group, the instance (RDS-managed master password),
 and the `db-bootstrap` task and execution roles, log group and security
 group. Outputs `security_group_id`, `address`, `identifier`.
+`service_db_secret_arns` holds ARN patterns built from the names,
+`arn:aws:secretsmanager:<region>:<account>:secret:<env>/db/<svc>/*`, one per
+service on the instance; reading the service module's secrets instead would
+make the two module calls depend on each other.
 
 `queue`: inputs `env`, `name`, `consumer_task_role_name`,
 `producer_task_role_names`, `visibility_timeout`, `alarm_topic_arn`. Creates
@@ -273,6 +277,9 @@ The workflows' only logic. It reads the account from STS and the region from
   `ops J --key=value ...` from the JSON object in `OPS_INPUTS` (the
   workflow's `toJSON(inputs)`), without the `environment` key, keys sorted.
   Waits for the task to stop and fails unless the container exited 0.
+
+`deploy` and `ops-run` print where the task's logs are, not the logs
+themselves: workflow logs in a public repo are public.
 
 ## Workflows
 
