@@ -261,7 +261,7 @@ family, kept 180 days.
 | `api` | `sqs:SendMessage` on the queue; read `<env>/apps/api-*` and the app database user's secret | Pull from its own ECR repository; write to its own log group |
 | `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue; read `<env>/apps/worker-*` and the app database user's secret | Same |
 | `migrate` | Read the migration user's secret | Same |
-| `db-bootstrap`, per instance | Read that instance's master secret; `secretsmanager:PutSecretValue` on the database secrets of the services placed on it | Same |
+| `db-bootstrap`, per instance | Read that instance's master secret; `secretsmanager:GetSecretValue` and `PutSecretValue` on the database secrets of the services placed on it | Same |
 | Ops jobs | Read the ops user's secret; more per job | Same |
 
 Each task reads its own secrets at start with its task role
