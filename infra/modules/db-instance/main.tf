@@ -200,7 +200,6 @@ data "aws_iam_policy_document" "bootstrap_task" {
 
   statement {
     actions = [
-      "secretsmanager:DescribeSecret",
       "secretsmanager:GetSecretValue",
       "secretsmanager:PutSecretValue",
     ]
