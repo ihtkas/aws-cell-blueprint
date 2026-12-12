@@ -10,16 +10,16 @@ How code and one-off jobs reach the cell, and how that automation is tested.
 | # | Requirement | Recommendation | Phase |
 |---|---|---|---|
 | R4 | CI reaches AWS without stored keys | GitHub OIDC to IAM roles scoped to repo + environment | 0 |
-| R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with deploy environments locked to main (GitHub Team) | 0 |
-| R6 | Build once, deploy the same image everywhere | Immutable tags, scan on push, promote by digest, ECS rollback on failure | 0 |
+| R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with prod environments locked to main (GitHub Team) | 0 |
+| R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan on push, deploy by digest, ECS rollback on failure; prod runs only images built from main | 0 |
 | R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a merged run file | 0 |
 | R8 | Recurring jobs | EventBridge Scheduler to the same ops task definition | 0 or later |
 
 ## R4 to R6: deploys from GitHub-hosted runners
 
 Use GitHub's OIDC token to assume an IAM role per job, with no AWS keys stored
-anywhere. Lock a GitHub environment to `main`, and put the role ARN there as an
-environment variable rather than a secret. It doesn't need to be secret,
+anywhere. Each AWS role belongs to one GitHub environment, and the role ARN
+sits there as an environment variable rather than a secret. It doesn't need to be secret,
 because the role's trust policy does the locking.
 
 How the lock works:
@@ -27,9 +27,10 @@ How the lock works:
 - Each IAM role trusts GitHub's OIDC provider with `aud` = `sts.amazonaws.com`
   and an exact `sub` match on one repo and one environment, for example
   `repo:<org>/<repo>:environment:production`. No wildcards.
-- The `production` environment's deployment branch policy allows `main` only.
-  That setting works on GitHub Team for private repos, so a workflow on any
-  other branch cannot get a production token.
+- The `production` and `prod-ops` environments' deployment branch policy
+  allows `main` only. That setting works on GitHub Team for private repos, so
+  a workflow on any other branch cannot get a prod token. The `staging`
+  environment allows any branch.
 - Opt the org into GitHub's immutable subject claims now. The `sub` then carries
   owner and repo IDs (`repo:<org>@<id>/<repo>@<id>:...`), so a deleted and
   re-registered repo name can't mint a matching token. Repos created after
@@ -53,29 +54,38 @@ How the lock works:
 
 | Role | Account | Trusted environment | Allowed actions |
 |---|---|---|---|
-| `gha-build-push` | Staging | staging | `ecr:GetAuthorizationToken`; push actions on the app repository only |
-| `gha-deploy-staging` | Staging | staging | `ecs:RegisterTaskDefinition`, `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `iam:PassRole` on the task and execution roles with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
-| `gha-deploy-prod` | Prod | production | Pull from the staging repository, push to the prod repository, then the same ECS and PassRole rights as staging, scoped to prod |
-| `gha-ops-prod` | Prod | prod-ops | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
+| `gha-build-push` | Staging | staging (any branch) | `ecr:GetAuthorizationToken`; push actions on the app repository only |
+| `gha-deploy-staging` | Staging | staging (any branch) | `ecs:RegisterTaskDefinition`, `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `iam:PassRole` on the task and execution roles with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
+| `gha-deploy-prod` | Prod | production (main only) | Pull from the staging repository, push to the prod repository, then the same ECS and PassRole rights as staging, scoped to prod |
+| `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
+| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
 | `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
 
 PassRole is the sensitive right. A role that can register task definitions can
 run any image with the task role's permissions. Scope PassRole to named roles
-and keep the deploy environment locked to `main`.
+and keep the `production` environment locked to `main`.
 
-Pipeline, in order:
+One image runs in both environments. The task definition sets `APP_ENV` to
+`staging` or `prod`, and the app picks its config from it, so nothing
+environment-specific is built into the image. Staging may run an image built
+from any branch; prod runs only images built from `main`. A prod deploy
+doesn't wait for a staging deploy.
+
+Pipeline:
 
 1. Pull request: build and test with no AWS access.
-2. Merge to main: build once and push `sha-<commit>` to the staging ECR
-   repository. Tags are immutable, images are scanned on push, and the job fails
-   on critical findings.
-3. Deploy staging by digest. ECS waits for a stable service, and the deployment
-   circuit breaker is set to roll back.
-4. Deploy prod: copy the same digest into the prod ECR repository, then update
-   the service by digest. Prod pulls only from its own account, so the cell
-   stays self-contained. The job first fails unless its commit is the current
-   `main` HEAD. Otherwise "Re-run jobs" on an old run would put an older image
-   back on prod with no review. A rollback is a revert PR.
+2. Build and push: build once for ARM64 on a GitHub-hosted ARM64 runner and
+   push `sha-<commit>` to the staging ECR repository, from any branch. Tags
+   are immutable, images are scanned on push, and the job fails on critical
+   findings.
+3. Deploy staging: any pushed image, by digest. ECS waits for a stable
+   service, and the deployment circuit breaker is set to roll back.
+4. Deploy prod, from `main` only: the job first fails unless its commit is the
+   current `main` HEAD. Otherwise "Re-run jobs" on an old run would put an
+   older image back on prod with no review. It then copies that commit's
+   digest into the prod ECR repository and updates the service by digest.
+   Prod pulls only from its own account, so the cell stays self-contained. A
+   rollback is a revert PR.
 
 Workflow hygiene, all Phase 0:
 
@@ -117,12 +127,13 @@ file, reviewed like code, names the command to run.
 Flow:
 
 1. The engineer adds the job and a run file such as
-   `ops/runs/2026-12-12-backfill-x.yaml`, which holds the command and its
-   arguments.
+   `ops/runs/2026-12-12-backfill-x.yaml`, which holds the target environment
+   (`staging` or `prod`), the command and its arguments.
 2. The PR needs approval from an ops approver who is not the author
    (CODEOWNERS). CI runs the tests.
-3. Merging triggers the ops workflow on that path, in the `prod-ops` environment
-   (main only), which assumes `gha-ops-prod`.
+3. Merging triggers the ops workflow on that path. It runs in `staging-ops`
+   with `gha-ops-staging`, or in `prod-ops` (main only) with `gha-ops-prod`,
+   as the run file says.
 4. The workflow calls `aws ecs run-task` with:
    - the ops task definition,
    - private subnets and no public IP,

@@ -25,7 +25,6 @@ locals {
   ecr_layer_bucket = "prod-ap-southeast-1-starport-layer-bucket"
   egress_allow = [
     "api.llm.example.com.",
-    "otel.tracing.example.com.",
     "erp.partner.example.com.",
     "api.ecr.ap-southeast-1.amazonaws.com.",
     "${data.aws_caller_identity.current.account_id}.dkr.ecr.ap-southeast-1.amazonaws.com.",

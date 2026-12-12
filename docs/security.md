@@ -23,7 +23,7 @@ ones that could change something already built, come first.
 
 ## R2: egress allow-list
 
-LLM prompts, traces and ERP pulls are the only outbound flows. A NAT gateway
+LLM prompts and ERP pulls are the only outbound flows. A NAT gateway
 on its own lets any container reach any address. The allow-list stops lookups
 of any other name, but it doesn't stop a connection to a hard-coded IP
 address. Only Network Firewall enforces by IP and TLS name.
@@ -34,15 +34,19 @@ address. Only Network Firewall enforces by IP and TLS name.
 | AWS Network Firewall | $0.395/hr per zone endpoint + $0.065/GB: about $288/month per zone | Only when a contract requires enforced egress filtering by IP and TLS name | Expensive at this size |
 
 - **First step:** set DNS Firewall to block everything except an allow-list
-  of exact names: the LLM API, the tracing endpoint, partner ERPs, and the
+  of exact names: the LLM API, partner ERPs, and the
   regional AWS endpoints the tasks use. Those are ECR API, ECR Docker under
   our own account ID, the ECR image-layer bucket, CloudWatch Logs, Secrets
-  Manager, STS and KMS. No `*.amazonaws.com` wildcard: it would also resolve
+  Manager, STS, KMS and SQS. No `*.amazonaws.com` wildcard: it would also resolve
   any S3 bucket or API Gateway URL, including an attacker's. Flow logs (below)
   back it up.
 - **CNAMEs:** the allow rule sets `TRUST_REDIRECTION_DOMAIN`. By default DNS
   Firewall checks every name in a CNAME chain, so an allowed API whose name
-  points at a CDN hostname would hit the block-all rule.
+  points at a CDN hostname would hit the block-all rule. The trade-off: if a
+  third party's DNS is taken over, its CNAME can point anywhere and still
+  resolve. The stricter option is a separate rule for third-party names that
+  inspects the chain, which means listing each vendor's CDN hostnames and
+  updating them when the vendor changes CDN.
 - **S3 endpoint policy:** the S3 gateway endpoint allows only our own buckets
   and the ECR image-layer bucket.
 - **What's left open:** a compromised container can still reach a

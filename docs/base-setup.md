@@ -17,8 +17,8 @@ The cell:
 - Three accounts: management, staging, prod.
 - Postgres on RDS.
 - Cloudflare in front of the load balancer.
-- Outbound traffic limited, by design, to LLM API calls, tracing, and pulls from
-  partner ERP systems.
+- Outbound traffic limited, by design, to LLM API calls and pulls from partner
+  ERP systems.
 
 Phases: **0** is now. **0B** starts when the database standby goes on. **1** is
 later. Staging and prod each get their own copy of the cell in their account.
@@ -31,7 +31,7 @@ settings aren't written down yet; **missing** = not in the design at all;
 Phase 0; **later** = not needed for Phase 0.
 
 | Area | Service or tool | Used for | Doc | Status |
-|---|---|---|---|
+|---|---|---|---|---|
 | Accounts | AWS Organizations | Three accounts, SCPs, centralized root access | Base | design |
 | Accounts | IAM Identity Center | People signing in to AWS | Base | detail: permission sets |
 | Accounts | IAM | Task and execution roles, GitHub OIDC provider, CI roles | CI/CD | design |
@@ -39,20 +39,20 @@ Phase 0; **later** = not needed for Phase 0.
 | Network | NAT gateway, Elastic IP | Outbound calls with a stable address | Base | design |
 | Network | S3 gateway endpoint | Image layers and S3 without NAT | Base | design |
 | Network | Security groups | Traffic rules | Base | design |
-| Traffic in | Cloudflare (DNS, proxy) | Public hostname in front of the ALB | Base | detail: DNS assumed on Cloudflare |
+| Traffic in | Cloudflare (DNS, proxy) | Public DNS zone and proxy in front of the ALB | Base | design |
 | Traffic in | Application Load Balancer | HTTPS from Cloudflare to the API service | Base | detail: listener, target group, health check |
-| Traffic in | ACM certificate | TLS on the ALB listener | Base | missing |
+| Traffic in | ACM certificate | TLS on the ALB listener, validated by a DNS record in Cloudflare | Base | design |
 | Compute | ECR | Image store per account; ECS pulls the image from it | CI/CD | design |
-| Compute | ECS on Fargate | `api` and `worker` services, one-off `ops` tasks | Base, CI/CD | detail: CPU architecture, sizes |
+| Compute | ECS on Fargate | `api` and `worker` services, one-off `ops` tasks, on ARM64 | Base, CI/CD | detail: sizes |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
-| Data | RDS for PostgreSQL | App database | Base | detail: instance, storage, backup retention, parameters |
+| Data | RDS for PostgreSQL | App database on a Graviton instance class, TLS required | Base | detail: instance, storage, backup retention |
 | Data | Secrets Manager | Database users, LLM API key, partner ERP credentials | Base, CI/CD | detail: only the ops job secret is named |
 | Data | KMS | Encryption for RDS, secrets, logs, state | Base | design: customer-managed key for RDS, AWS-managed keys elsewhere |
 | Data | S3 | Terraform state, organization trail | Base | design |
 | Operations | CloudWatch Logs | Task logs, ops audit log group, 180 days | Base, CI/CD | design |
-| Operations | CloudWatch alarms and a notification target | Alerts on errors, failed tasks, database health | — | missing |
-| Operations | Trace export | Sending traces to the tracing vendor | — | missing |
-| Operations | Worker trigger | What gives `cmd/worker` its work | — | missing |
+| Operations | CloudWatch alarms, SNS | Alerts to email now, Slack later | Base | detail: which alarms |
+| Operations | Amazon Q Developer in chat applications | Delivers SNS alerts to Slack | Base | later |
+| Operations | SQS standard queue with a DLQ | Work for the `worker` service | Base | design |
 | Operations | AWS Budgets | Alert on unexpected spend | — | missing |
 | Jobs | EventBridge Scheduler | Recurring ops jobs | CI/CD | design |
 | Security | Route 53 Resolver DNS Firewall | Egress allow-list | Security | enhancement |
@@ -63,9 +63,9 @@ Phase 0; **later** = not needed for Phase 0.
 | Security | AWS Backup | Locked backup vault in prod | Security | enhancement (0B) |
 | Security | AWS Network Firewall | Egress by IP and TLS name | Security | later |
 | Delivery | GitHub Team, Actions on GitHub-hosted runners, Dependabot | Code, review, pipelines | CI/CD | design |
-| Delivery | Terraform 1.17.3 (`mise.toml`), AWS provider 6.x | Infrastructure | CI/CD | design |
-| Delivery | Go, Docker Buildx | Services, ops jobs, tests; image build | CI/CD | detail: Go version pin |
-| External | LLM API, tracing vendor, partner ERPs | Outbound calls | Security (allow-list) | design |
+| Delivery | Terraform 1.17.3 (`mise.toml`), AWS provider 6.x, Cloudflare provider | Infrastructure | CI/CD | design |
+| Delivery | Go, Docker Buildx, GitHub-hosted ARM64 runners | Services, ops jobs, tests; native ARM64 image build | CI/CD | detail: Go version pin |
+| External | LLM API, partner ERPs | Outbound calls | Security (allow-list) | design |
 
 ## Requirements
 
@@ -128,6 +128,61 @@ traffic only from a managed prefix list holding Cloudflare's published ranges.
 That alone still lets any Cloudflare customer reach the ALB. Locking it to our
 zone is in [Security](security.md#r9-load-balancer-only-through-cloudflare).
 
+## DNS and TLS
+
+The public zone stays on Cloudflare. Its registrar requires Cloudflare's
+nameservers, and its proxy, which the origin lock relies on, needs
+Cloudflare to host the zone on any plan below Business. Terraform manages the
+records with the Cloudflare provider. The ALB uses an ACM certificate,
+validated by a DNS record that Terraform writes in Cloudflare, so Cloudflare
+can run in Full (strict) mode.
+
+## Compute: ARM64
+
+Fargate tasks and the RDS instance run on ARM64 (Graviton), which is about 20%
+cheaper than x86 for the same size. Images are built natively on GitHub's
+hosted ARM64 runners.
+
+## Database
+
+- **Encryption:** a customer-managed KMS key in each account, set when the
+  database is created. A snapshot encrypted with the AWS-managed `aws/rds` key
+  can't be shared with another account, and a database can't change its key
+  without a snapshot, copy and restore. The key costs about $1 a month.
+- **TLS required:** the parameter group sets `rds.force_ssl = 1` and
+  `ssl_min_protocol_version = TLSv1.2`, so the database refuses unencrypted
+  connections. Postgres 15 and later default to `force_ssl` on; we set it
+  anyway so the plan shows it.
+- **Network:** a subnet group in the private subnets, and a security group
+  that allows 5432 only from the tasks.
+- **Master user:** RDS keeps its password in Secrets Manager. The app and jobs
+  never use it.
+- **Logging:** the parameter group turns on connection logging.
+
+## Worker queue
+
+The `worker` service reads from one SQS standard queue. A message can arrive
+more than once, so the worker must handle repeats.
+
+- A dead-letter queue: after 5 failed receives a message moves there, and only
+  the main queue may send to it. It keeps messages for 14 days.
+- Visibility timeout longer than the slowest message takes to process.
+- Long polling of 20 seconds.
+- Encrypted at rest with SQS-managed keys, and a queue policy that refuses
+  requests not using TLS.
+- IAM: `api` may only send; `worker` may only receive, delete and change
+  visibility.
+- An alarm when the DLQ holds any message.
+
+Scaling the worker on queue depth comes later.
+
+## Alerts
+
+CloudWatch alarms publish to one SNS topic per account, with an email
+subscription to start. Slack comes later through Amazon Q Developer in chat
+applications: Terraform can configure the channel, but someone must approve
+the Slack workspace in the AWS console once.
+
 ## R11: Terraform state
 
 A versioned, KMS-encrypted S3 state bucket per account, with S3 native locking.
@@ -135,36 +190,17 @@ Only the Terraform roles and break-glass SSO can write to it.
 
 ## Missing pieces
 
-1. **TLS on the ALB.** Cloudflare in Full (strict) mode needs a valid
-   certificate on the ALB. Either an ACM public certificate validated through
-   a DNS record in Cloudflare, or a Cloudflare Origin CA certificate imported
-   into ACM.
-2. **Public DNS.** The docs assume Cloudflare holds the zone. If not, a
-   Route 53 public hosted zone is needed.
-3. **ALB details.** An HTTPS listener, one target group for `api`, and its
+1. **ALB details.** An HTTPS listener, one target group for `api`, and its
    health check path.
-4. **Worker trigger.** What feeds `cmd/worker`: a queue (SQS), polling the
-   database, or a schedule. A queue adds SQS to the stack.
-5. **CPU architecture.** ARM64 (Graviton) costs less on Fargate and GitHub
-   has hosted ARM64 runners. It decides how the image is built.
-6. **Alerting.** Which alarms, and where they go (SNS to email or chat).
-7. **Trace export.** The app sends traces straight to the vendor, or through a
-   collector sidecar in each task.
-8. **App secrets.** The app's database user, the migration user, the
-   LLM API key and partner ERP credentials, each in Secrets Manager.
-9. **State bootstrap.** The state bucket has to exist before the first
+2. **Alarms.** Which ones: for example 5xx rate, unhealthy targets, failed
+   tasks, database CPU and storage, and DLQ depth.
+3. **App secrets.** The app's database user, the migration user, the LLM API
+   key and partner ERP credentials, each in Secrets Manager.
+4. **State bootstrap.** The state bucket has to exist before the first
    Terraform apply in each account. One small bootstrap step creates it.
-10. **People's access.** Identity Center permission sets (for example
-    read-only and a break-glass admin) and who holds each.
-11. **Database sizing.** Instance class, storage, backup retention and the
-    parameter group (connection and statement logging).
-
-The database is encrypted with a customer-managed KMS key in each account,
-set when it is created. A snapshot encrypted with the AWS-managed `aws/rds` key
-can't be shared with another account, and a database can't change its key
-without a snapshot, copy and restore. The key costs about $1 a month.
-
-## Decisions needed
+5. **People's access.** Identity Center permission sets (for example
+   read-only and a break-glass admin) and who holds each.
+6. **Database sizing.** Instance class, storage and backup retention.
 
 
 ## Sources
