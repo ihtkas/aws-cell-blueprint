@@ -12,7 +12,7 @@ How code and one-off jobs reach the cell, and how that automation is tested.
 | R4 | CI reaches AWS without stored keys | GitHub OIDC to IAM roles scoped to repo + environment | 0 |
 | R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with prod environments locked to main (GitHub Team) | 0 |
 | R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan on push, deploy by digest, ECS rollback on failure; prod runs only images built from main | 0 |
-| R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a merged run file | 0 |
+| R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a reviewed workflow that someone runs by hand | 0 |
 | R8 | Recurring jobs | EventBridge Scheduler to the same ops task definition | 0 or later |
 
 ## R4 to R6: deploys from GitHub-hosted runners
@@ -107,13 +107,14 @@ Deployment branch policies do work on Team for private repos.
 
 | Plan | Price per user per month | How approver ≠ requester is enforced | Also gives |
 |---|---|---|---|
-| Team | $4 | The PR review is the approval: main needs a non-author code-owner approval, and merging triggers the deploy or job | Branch policies on environments |
+| Team | $4 | The PR review is the approval: main needs a non-author code-owner approval, and merging triggers the deploy. Ops workflows are reviewed this way, but their run-time inputs are not | Branch policies on environments |
 | Enterprise Cloud | $21 | Required reviewers on the production and prod-ops environments, with prevent self-review, plus the PR review | SAML SSO for GitHub and the audit log API |
 
-This design assumes GitHub Team. The prod approval for deploys and ops runs is a
+This design assumes GitHub Team. The prod approval for deploys is a
 non-author code-owner approval on the PR, followed by the merge to main. Only
-`main` can use the `production` and `prod-ops` environments, so nothing reaches
-prod without that review. Upgrade to Enterprise Cloud later, when a regulated
+`main` can use the `production` and `prod-ops` environments, so no unreviewed
+code reaches prod. For ops jobs this covers the job and its workflow, not the
+inputs typed when it is run (see below). Upgrade to Enterprise Cloud later, when a regulated
 partner asks for SAML SSO or a separate approval click right before each prod
 run.
 
@@ -121,31 +122,58 @@ run.
 
 Run every ad hoc job as a one-off Fargate task, from the same image and digest
 as the services. Jobs get their own task definition, IAM role and database
-secret. The image has no shell, so only reviewed, built code can run. A run
-file, reviewed like code, names the command to run.
+secret. The image has no shell, so only reviewed, built code can run. Each
+job has its own workflow, run by hand.
 
 Flow:
 
-1. The engineer adds the job and a run file such as
-   `ops/runs/2026-12-12-backfill-x.yaml`, which holds the target environment
-   (`staging` or `prod`), the command and its arguments.
+1. The engineer adds the job and a workflow such as
+   `.github/workflows/ops-backfill-orders.yml`. It triggers only on
+   `workflow_dispatch`, with typed inputs: the environment (`staging` or
+   `prod`) and the job's own parameters, using `choice`, `number` or
+   `boolean` where possible.
 2. The PR needs approval from an ops approver who is not the author
    (CODEOWNERS). CI runs the tests.
-3. Merging triggers the ops workflow on that path. It runs in `staging-ops`
-   with `gha-ops-staging`, or in `prod-ops` (main only) with `gha-ops-prod`,
-   as the run file says.
+3. Someone runs the workflow from the Actions tab or with `gh workflow run`,
+   filling in the inputs. A prod run must start from `main`. The job runs in
+   `staging-ops` with `gha-ops-staging`, or in `prod-ops` (main only) with
+   `gha-ops-prod`.
 4. The workflow calls `aws ecs run-task` with:
    - the ops task definition,
    - private subnets and no public IP,
-   - the command from the run file,
+   - a command override built from the inputs, as a JSON array,
    - `startedBy` set to the GitHub run ID,
-   - tags for the PR, commit and image digest.
+   - tags for the commit, the person who ran it and the image digest.
 5. The workflow polls `describe-tasks` until the task stops, and fails if the
    exit code isn't 0. The CLI's built-in waiter gives up after about 10 minutes,
    so long jobs need a polling loop.
 
-GitHub's "Re-run jobs" starts a merged workflow again with no new review, so a
-job must be safe to run twice.
+Inputs reach the job like this: the workflow hands them to a small Go step as
+environment variables, which builds the `--overrides` JSON. They are never
+written into a `run:` script with `${{ inputs.* }}`, which would let an input
+inject shell commands. ECS starts the `ops` binary with those arguments, and the
+binary checks them again. ECS caps the override at 8,192 characters; larger
+inputs go to S3 and the job reads them from there.
+
+What this leaves open on GitHub Team, with no other restriction:
+
+- Anyone with write access can run a prod ops workflow with any inputs. The job
+  and its inputs' types were reviewed, but the values weren't. Keep inputs
+  narrow, and have the job refuse values outside the expected range. The
+  options below close this.
+- GitHub's "Re-run jobs" runs it again with the same inputs, so a job must be
+  safe to run twice.
+
+Ways to restrict who runs prod jobs, and with what values:
+
+| Option | How it works | Plan | Trade-off |
+|---|---|---|---|
+| 1. Approval on each run | The `prod-ops` environment has required reviewers with "Prevent self-review". A dispatched run waits until someone other than the person who ran it approves, seeing the inputs | Enterprise Cloud for a private repo; required reviewers in private repos need it | Each run and its values are approved right before it starts. Costs $21 rather than $4 per user per month |
+| 2. Run file merged to main | The PR adds a run file, such as `ops/runs/prod/2026-12-12-backfill-x.yaml`, holding the command and arguments. A push to `main` on that path triggers the run. The prod ops workflow has no `workflow_dispatch` trigger | Team | The values are reviewed like code. CODEOWNERS and rulesets can name different approvers per path, for example per team or per job. Slower: every run is a PR |
+| 3. Separate prod ops repo | Prod ops workflows live in their own repo with a small set of people who have write access. `gha-ops-prod` trusts only that repo's `sub`. The job code stays in the app image, run by digest | Team | Limits who can run, but whoever can run still picks the values alone, unless that repo also uses option 1 or 2. Less flexible: a second repo to keep in step with the image and its jobs |
+
+Options 2 and 3 work on GitHub Team; option 1 needs Enterprise Cloud. Which one
+to use for prod is open. Staging runs can stay as plain manual runs.
 
 Credentials and access:
 
@@ -155,8 +183,8 @@ Credentials and access:
 
 Each run leaves this audit trail:
 
-- the PR and its approval,
-- the workflow run,
+- the PR and approval for the job and its workflow,
+- the workflow run, with who ran it and the inputs,
 - CloudTrail's `RunTask` event with its tags,
 - the task's logs in CloudWatch,
 - Postgres connection logs.
