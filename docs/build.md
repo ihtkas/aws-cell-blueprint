@@ -141,7 +141,8 @@ an Elastic IP, the S3 gateway endpoint, the Cloudflare prefix list, the public
 ALB with its certificate and Cloudflare records, the internal ALB with its
 wildcard certificate and private zone, the cluster, the SNS alert topic, the
 `db-bootstrap` repository, the GitHub OIDC provider and CI roles
-(`github.tf`), and calls the modules below with `for_each`.
+(`github.tf`, which also outputs `github_role_arns`), and calls the modules
+below with `for_each`.
 
 ### Module interfaces
 
@@ -154,11 +155,11 @@ wildcard certificate and private zone, the cluster, the SNS alert topic, the
 | `target_group_arns` | Target groups to register with, from the route modules |
 | `alb_security_group_ids` | ALBs in front of it: the service allows ingress from them, and adds their egress to it |
 | `secret_parts` | Number of `<env>/apps/<svc>-N` secrets, at least 1 |
+| `has_db` | Whether the service has a database. A flag, because the instance's group id isn't known until apply |
 | `db_security_group_id` | The instance's group, or null when the service has no database |
 | `ecr_keep_images` | |
 
-Outputs: `security_group_id`, `task_role_name`, `task_role_arn`,
-`db_secret_arns` (empty without a database).
+Outputs: `security_group_id`, `task_role_name`.
 
 It creates the repository and its lifecycle policy, log groups, roles,
 security group, empty secrets, a placeholder task definition (image
@@ -185,12 +186,16 @@ the same way.
 `db_bootstrap_repository_arn`. Creates the KMS key, parameter group, subnet
 group, security group, log group, the instance (RDS-managed master password),
 and the `db-bootstrap` task and execution roles, log group and security
-group. Outputs `security_group_id`, `address`, `identifier`.
+group. Output `security_group_id`.
+`service_db_secret_arns` holds ARN patterns built from the names,
+`arn:aws:secretsmanager:<region>:<account>:secret:<env>/db/<svc>/*`, one per
+service on the instance; reading the service module's secrets instead would
+make the two module calls depend on each other.
 
 `queue`: inputs `env`, `name`, `consumer_task_role_name`,
 `producer_task_role_names`, `visibility_timeout`, `alarm_topic_arn`. Creates
 the queue, its DLQ, both queue policies, the IAM policies on the consumer and
-producer roles, and the DLQ alarm. Outputs `url`, `arn`.
+producer roles, and the DLQ alarm. No outputs.
 
 ## Images
 
@@ -217,6 +222,7 @@ Every task gets these environment variables from its template:
 | `S2S_CALLERS` | Comma-separated services allowed to call this one |
 | `QUEUE_URL` | The queue a worker reads, or a producer sends to |
 | `ORDERS_URL` | Base URL of orders, for its callers |
+| `DB_INSTANCE`, `SERVICES` | For `db-bootstrap`: the RDS identifier, and the services placed on it |
 
 A database user secret holds `engine`, `host`, `port`, `username`,
 `password` and `dbname`, the format Secrets Manager rotation uses.
@@ -239,11 +245,14 @@ the signed callee is itself.
   "vars": { "InternalDomain": "internal.example.com" },
   "images": {
     "orders": { "families": ["orders", "orders-migrate", "orders-ops"], "desired_count": 1 },
-    "billing": { "families": ["billing", "billing-migrate", "billing-ops"], "desired_count": 1 },
+    "billing": { "families": ["billing", "billing-migrate"], "desired_count": 1 },
     "db-bootstrap": { "families": ["db-bootstrap-main"] }
   }
 }
 ```
+
+A fork edits `InternalDomain` to match its `internal_domain` in
+`terraform.tfvars`. It is the private zone's name, so committing it is safe.
 
 `deploy/taskdefs/<family>.json` is a `RegisterTaskDefinition` input in Go
 `text/template` syntax, with `{{.Env}}`, `{{.AccountID}}`, `{{.Region}}`,
@@ -271,6 +280,9 @@ The workflows' only logic. It reads the account from STS and the region from
   `ops J --key=value ...` from the JSON object in `OPS_INPUTS` (the
   workflow's `toJSON(inputs)`), without the `environment` key, keys sorted.
   Waits for the task to stop and fails unless the container exited 0.
+
+`deploy` and `ops-run` print where the task's logs are, not the logs
+themselves: workflow logs in a public repo are public.
 
 ## Workflows
 

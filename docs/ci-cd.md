@@ -54,12 +54,12 @@ How the lock works:
 
 | Role | Account | Trusted environment | Allowed actions |
 |---|---|---|---|
-| `gha-build-push` | Staging | staging (any branch), production (main only) | `ecr:GetAuthorizationToken`; push actions, `DescribeImages` and `DescribeImageScanFindings` on the staging repository only |
+| `gha-build-push` | Staging | staging (any branch), production (main only) | `ecr:GetAuthorizationToken`; push actions and `DescribeImageScanFindings` on the staging repository only |
 | `gha-push-prod` | Prod | production (main only) | The same, on the prod repository only |
-| `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImages` and `DescribeImageScanFindings`; `ecs:RegisterTaskDefinition` and `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
+| `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImageScanFindings`; `ecs:RegisterTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
 | `gha-deploy-prod` | Prod | production (main only) | The same as staging, scoped to prod |
 | `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
-| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
+| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles. The workflow prints where the task logs are; reading them needs SSO |
 | `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
 
 PassRole is the sensitive right. A role that can register task definitions can
@@ -108,8 +108,8 @@ Steps:
    - Tags are immutable. A branch run could take a tag before `main` builds
      that commit; `main`'s push to staging then fails loudly, and prod is
      unaffected.
-3. Scan: the job waits for the ECR scan to finish (`aws ecr wait
-   image-scan-complete`) and fails on critical findings. A scan on push runs
+3. Scan: the job waits for the ECR scan to finish (`cellctl scan-check`)
+   and fails on critical findings. A scan on push runs
    after the push, so each deploy job checks the findings for its digest
    again before deploying.
 4. Deploy, to staging (any image in the staging repository) or to prod (any
@@ -118,8 +118,8 @@ Steps:
    1. registers new revisions of the service's families (the service, its
       ops jobs, and `migrate` if it has a database) with the image digest,
    2. runs the `migrate` task and fails unless it exits 0,
-   3. updates both services, with the deployment circuit breaker set to roll
-      back,
+   3. updates the image's service, with the deployment circuit breaker set
+      to roll back,
    4. polls each service's new deployment until its `rolloutState` is
       `COMPLETED`, and fails on `FAILED`. The `services-stable` waiter isn't
       enough: after a rollback the service is stable again on the old
@@ -144,7 +144,7 @@ Workflow hygiene, all Phase 0:
 - Third-party actions pinned to a commit SHA, kept current by Dependabot,
   which also bumps the Terraform providers (see
   [base setup](base-setup.md#terraform-providers)).
-- CODEOWNERS on `.github/workflows/`, `infra/` and `ops/`. A main-branch ruleset
+- CODEOWNERS on every path. A main-branch ruleset
   requires one approval and approval of the latest push, with no bypass.
 - No `pull_request_target` workflows.
 - Keep the audit record in AWS, not only in GitHub. Task logs and Postgres
