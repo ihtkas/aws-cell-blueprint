@@ -3,6 +3,7 @@ package migrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -11,19 +12,32 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Run applies each *.sql file in fsys that schema_migrations doesn't record,
-// each in its own transaction with its version row.
-func Run(ctx context.Context, conn *pgx.Conn, fsys fs.FS) error {
-	if _, err := conn.Exec(ctx, `create table if not exists schema_migrations (version text primary key)`); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+// lockKey is the advisory lock every migrate run takes, so two runs can't
+// race. Advisory locks are per database, so one key serves every service.
+const lockKey = 7_391_204_001
+
+// Run applies each *.sql file in fsys that migrations.schema_migrations
+// doesn't record, each in its own transaction with its version row. The
+// migrations schema must exist; db-bootstrap creates it.
+func Run(ctx context.Context, conn *pgx.Conn, fsys fs.FS) (err error) {
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("take migration lock: %w", err)
 	}
-	rows, err := conn.Query(ctx, `select version from schema_migrations`)
+	defer func() {
+		if _, uerr := conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, lockKey); uerr != nil {
+			err = errors.Join(err, fmt.Errorf("release migration lock: %w", uerr))
+		}
+	}()
+	if _, err := conn.Exec(ctx, `create table if not exists migrations.schema_migrations (version text primary key)`); err != nil {
+		return fmt.Errorf("create migrations.schema_migrations: %w", err)
+	}
+	rows, err := conn.Query(ctx, `select version from migrations.schema_migrations`)
 	if err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		return fmt.Errorf("read migrations.schema_migrations: %w", err)
 	}
 	versions, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		return fmt.Errorf("read migrations.schema_migrations: %w", err)
 	}
 	applied := map[string]bool{}
 	for _, v := range versions {
@@ -42,7 +56,7 @@ func Run(ctx context.Context, conn *pgx.Conn, fsys fs.FS) error {
 			if _, err := tx.Exec(ctx, string(sql)); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `insert into schema_migrations (version) values ($1)`, f)
+			_, err := tx.Exec(ctx, `insert into migrations.schema_migrations (version) values ($1)`, f)
 			return err
 		}); err != nil {
 			return fmt.Errorf("migration %s: %w", f, err)
