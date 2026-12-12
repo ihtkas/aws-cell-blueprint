@@ -41,8 +41,8 @@ Each environment's root holds the list and calls the modules with
 
 ```hcl
 services = {
-  orders  = { cpu = 512, memory = 1024, port = 8080,
-              public_paths = ["/orders/*"], callers = ["billing"],
+  orders  = { cpu = 256, memory = 512, port = 8080, priority = 10,
+              public_paths = ["/orders", "/orders/*"], callers = ["billing"],
               db_instance = "main" }
   billing = { cpu = 256, memory = 512, port = 8080, db_instance = "main" }
 }
