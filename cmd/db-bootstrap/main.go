@@ -5,7 +5,11 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -194,6 +198,9 @@ func (b *bootstrap) service(ctx context.Context, svc string) error {
 		return err
 	}
 	for _, stmt := range []string{
+		// migrate keeps its bookkeeping here, outside the app's default
+		// privileges, which cover public only.
+		"CREATE SCHEMA IF NOT EXISTS migrations AUTHORIZATION " + migration,
 		"REVOKE ALL ON SCHEMA public FROM PUBLIC",
 		"GRANT USAGE, CREATE ON SCHEMA public TO " + migration,
 		"GRANT USAGE ON SCHEMA public TO " + app + ", " + ops,
@@ -241,13 +248,22 @@ func (b *bootstrap) user(ctx context.Context, svc, db, kind, role string) error 
 		return err
 	}
 	password := hex.EncodeToString(raw)
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	verifier, err := scramVerifier(password, salt)
+	if err != nil {
+		return err
+	}
 	verb := "CREATE"
 	if act == reset {
 		verb = "ALTER"
 	}
-	// Role statements take no bind parameters, so the password is a literal.
-	// The error from Exec never includes the statement text.
-	if _, err := b.conn.Exec(ctx, verb+" ROLE "+ident(role)+" LOGIN PASSWORD "+quoteLiteral(password)); err != nil {
+	// Role statements take no bind parameters, so the password goes in as a
+	// literal. Sending the SCRAM verifier keeps the password itself out of
+	// any Postgres log line that quotes the statement.
+	if _, err := b.conn.Exec(ctx, verb+" ROLE "+ident(role)+" LOGIN PASSWORD "+quoteLiteral(verifier)); err != nil {
 		return fmt.Errorf("%s role: %w", strings.ToLower(verb), err)
 	}
 	value, err := json.Marshal(userSecret{
@@ -266,6 +282,29 @@ func (b *bootstrap) user(ctx context.Context, svc, db, kind, role string) error 
 	}
 	b.log.Info("user", "action", act, "role", role, "secret", secretID)
 	return nil
+}
+
+const scramIterations = 4096
+
+// scramVerifier returns the SCRAM-SHA-256 verifier Postgres stores for
+// password (RFC 5802, RFC 7677). The password is ASCII, so SASLprep leaves it
+// unchanged.
+func scramVerifier(password string, salt []byte) (string, error) {
+	salted, err := pbkdf2.Key(sha256.New, password, salt, scramIterations, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	clientKey := hmacSHA256(salted, "Client Key")
+	storedKey := sha256.Sum256(clientKey)
+	serverKey := hmacSHA256(salted, "Server Key")
+	b64 := base64.StdEncoding.EncodeToString
+	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", scramIterations, b64(salt), b64(storedKey[:]), b64(serverKey)), nil
+}
+
+func hmacSHA256(key []byte, msg string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(msg))
+	return h.Sum(nil)
 }
 
 // quoteLiteral quotes s as a Postgres string literal, for

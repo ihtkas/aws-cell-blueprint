@@ -7,8 +7,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"text/template"
 	"time"
 
@@ -81,13 +83,26 @@ func renderTaskDef(text string, data templateData) (*ecs.RegisterTaskDefinitionI
 	if err := t.Execute(&buf, data); err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(&buf)
-	dec.DisallowUnknownFields()
 	var in ecs.RegisterTaskDefinitionInput
-	if err := dec.Decode(&in); err != nil {
+	if err := decodeStrict(&buf, &in); err != nil {
 		return nil, err
 	}
 	return &in, nil
+}
+
+// decodeStrict decodes exactly one JSON value into v, rejecting unknown
+// fields and anything after the value.
+func decodeStrict(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
 }
 
 // rolloutDone reports whether the deployment running taskDefArn has completed.
@@ -113,26 +128,28 @@ func deployCmd(ctx context.Context, args []string) error {
 	env := fs.String("env", "", "environment")
 	image := fs.String("image", "", "image name")
 	tag := fs.String("tag", "", "image tag")
-	deployPath := fs.String("deploy-file", "", "deploy file (default deploy/<env>.json)")
-	taskdefs := fs.String("taskdefs", "deploy/taskdefs", "task definition templates")
 	timeout := fs.Duration("timeout", 30*time.Minute, "how long the whole deploy may take")
 	if err := parseFlags(fs, args, map[string]*string{"env": env, "image": image, "tag": tag}); err != nil {
 		return err
-	}
-	if *deployPath == "" {
-		*deployPath = filepath.Join("deploy", *env+".json")
 	}
 	gh, err := githubRunFromEnv()
 	if err != nil {
 		return err
 	}
-	df, err := readDeployFile(*deployPath)
+	deployPath := filepath.Join("deploy", *env+".json")
+	df, err := readDeployFile(deployPath)
 	if err != nil {
 		return err
 	}
 	entry, ok := df.Images[*image]
 	if !ok {
-		return fmt.Errorf("%s lists no image %q", *deployPath, *image)
+		return fmt.Errorf("%s lists no image %q", deployPath, *image)
+	}
+	if len(entry.Families) == 0 {
+		return fmt.Errorf("%s lists no families for %s", deployPath, *image)
+	}
+	if entry.DesiredCount != nil && !slices.Contains(entry.Families, *image) {
+		return fmt.Errorf("%s sets desired_count for %s but does not list family %s", deployPath, *image, *image)
 	}
 	c, err := newClients(ctx)
 	if err != nil {
@@ -157,10 +174,27 @@ func deployCmd(ctx context.Context, args []string) error {
 		Image:     fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com/%s@%s", c.account, c.region, repo, digest),
 		Vars:      df.Vars,
 	}
+	// Render every family before registering any, so a bad template
+	// registers nothing.
+	inputs := make([]*ecs.RegisterTaskDefinitionInput, len(entry.Families))
+	for i, family := range entry.Families {
+		path := filepath.Join("deploy", "taskdefs", family+".json")
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		in, err := renderTaskDef(string(text), data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		in.Family = aws.String(*env + "-" + family)
+		in.Tags = append(in.Tags, ecstypes.Tag{Key: aws.String("cell:image-digest"), Value: &digest})
+		inputs[i] = in
+	}
 	var serviceArn string
 	var migrate *ecs.RegisterTaskDefinitionOutput
-	for _, family := range entry.Families {
-		out, err := registerFamily(ctx, c.ecs, filepath.Join(*taskdefs, family+".json"), *env+"-"+family, digest, data)
+	for i, family := range entry.Families {
+		out, err := c.ecs.RegisterTaskDefinition(ctx, inputs[i])
 		if err != nil {
 			return fmt.Errorf("family %s: %w", family, err)
 		}
@@ -182,16 +216,25 @@ func deployCmd(ctx context.Context, args []string) error {
 	if entry.DesiredCount == nil {
 		return nil
 	}
-	if serviceArn == "" {
-		return fmt.Errorf("desired_count is set but family %s is not listed", *image)
-	}
-	if _, err := c.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
+	upd, err := c.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
 		Cluster:        &cluster,
 		Service:        image,
 		TaskDefinition: &serviceArn,
 		DesiredCount:   entry.DesiredCount,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	if upd.Service == nil {
+		return fmt.Errorf("update of service %s returned no service", *image)
+	}
+	done, err = rolloutDone(upd.Service.Deployments, serviceArn)
+	if err != nil {
+		return fmt.Errorf("rollout of %s: %w", *image, err)
+	}
+	if done {
+		fmt.Println("rollout complete:", serviceArn)
+		return nil
 	}
 	err = poll(ctx, func() (bool, error) {
 		out, err := c.ecs.DescribeServices(ctx, &ecs.DescribeServicesInput{Cluster: &cluster, Services: []string{*image}})
@@ -216,26 +259,10 @@ func readDeployFile(path string) (deployFile, error) {
 	if err != nil {
 		return df, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&df); err != nil {
+	if err := decodeStrict(bytes.NewReader(b), &df); err != nil {
 		return df, fmt.Errorf("%s: %w", path, err)
 	}
 	return df, nil
-}
-
-func registerFamily(ctx context.Context, c ecsAPI, path, family, digest string, data templateData) (*ecs.RegisterTaskDefinitionOutput, error) {
-	text, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	in, err := renderTaskDef(string(text), data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	in.Family = &family
-	in.Tags = append(in.Tags, ecstypes.Tag{Key: aws.String("cell:image-digest"), Value: &digest})
-	return c.RegisterTaskDefinition(ctx, in)
 }
 
 func failureReasons(fs []ecstypes.Failure) []string {
