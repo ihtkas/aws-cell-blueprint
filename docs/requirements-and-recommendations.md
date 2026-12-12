@@ -324,9 +324,10 @@ Limits, and what the spike does about them:
   the ECS deployment circuit breaker never rolls back. The spike didn't test
   rollback.
 
-To run it (needs Docker, Apple silicon):
+To run it (needs Docker and Apple silicon; Terraform comes from `mise.toml`):
 
 ```bash
+mise install
 E=spikes/aws-emulator/emu.sh
 $E start
 $E tf init

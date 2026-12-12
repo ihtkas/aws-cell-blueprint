@@ -6,7 +6,7 @@ automation gets built is still a draft. Don't build any until it's agreed.
 
 ## Stack
 
-- Terraform for infrastructure.
+- Terraform for infrastructure, pinned in `mise.toml` (`mise install`).
 - Go for all logic: services, ops jobs, tools, tests.
 - Bash only to wire commands together: `set -euo pipefail`, no branching
   logic beyond a guard or a simple loop. Anything more belongs in Go.
