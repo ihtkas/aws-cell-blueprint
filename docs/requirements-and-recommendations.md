@@ -273,6 +273,69 @@ a deploy step before the service update.
 Nothing in the base design looks worth removing. Its phasing of Security Hub,
 extra Config rules and customer-managed keys already works.
 
+## Testing the automation
+
+Which automation gets built is still open. This section says how any of it
+would be checked. The goal is to check that our automation does what we
+intend, not that AWS works.
+
+| Layer | Checks | Doesn't check |
+|---|---|---|
+| AWS Emulator, local, no AWS account | Terraform apply, re-plan with no changes, settings read back, drift caught, destroy. ECS `run-task` with a real container, exit code and logs | IAM decisions, cross-account or cross-region steps |
+| Go tests on `terraform show -json` | Policy content: exact OIDC `sub`, PassRole scope, retention values | Behavior at run time |
+| AWS sandbox account | SCPs, cross-account copies, deploy rollback, DNS Firewall blocking, hardening at run time | — |
+
+### AWS Emulator results
+
+From a spike against release 1.0.1207 (12 Dec 2026), in
+[`spikes/aws-emulator`](../spikes/aws-emulator). It covers one account with 53
+resources: VPC, zonal NAT, S3 endpoint, security groups, flow logs, DNS
+Firewall, KMS, ECR, ECS ops task, Secrets Manager, Scheduler and the GitHub
+OIDC role.
+
+What worked:
+
+- Apply, a clean re-plan, and destroy.
+- Settings read back as written: ECR tags immutable, scan on push, KMS;
+  180-day log retention; flow logs active; DNS Firewall rules associated with
+  the VPC.
+- An out-of-band change (ECR set to mutable) showed up in the plan, and apply
+  reverted it.
+- `run-task` ran the container. The task stopped with
+  `EssentialContainerExited`, the container's exit code, its image digest, and
+  logs in CloudWatch. The secret was injected and the container ran as the
+  user from the task definition. An image that was never pushed stopped with
+  `TaskFailedToStart`.
+- ECR refused to point an immutable tag at a different image.
+
+Limits, and what the spike does about them:
+
+- **S3 buckets.** AWS provider v6 reads bucket tags through S3 Control. The
+  SDK puts the account ID in that host name, so the request never reaches the
+  emulator. On the emulator, `manage_s3_buckets = false`.
+- **A DNS Firewall domain of `*`.** The emulator refuses it; AWS accepts it.
+  On the emulator, `dns_block_all_domain` is a stand-in.
+- **Domains come back with a trailing dot.** Write them with the dot, or every
+  plan shows a change.
+- **Image push.** The registry endpoint can't take a chunked blob upload, so
+  `push-via-ecr-api.sh` uses ECR's layer-upload API.
+- **Not enforced:** `readonlyRootFilesystem`, IAM decisions the way AWS makes
+  them, and anything across accounts or regions. An open emulator issue says
+  the ECS deployment circuit breaker never rolls back. The spike didn't test
+  rollback.
+
+To run it (needs Docker, Apple silicon):
+
+```bash
+E=spikes/aws-emulator/emu.sh
+$E start
+$E tf init
+$E tf apply -var-file=emulator.tfvars
+$E push-ops-image cell-spike/app probe-1
+$E tf plan -detailed-exitcode -var-file=emulator.tfvars
+$E stop
+```
+
 ## Decisions needed
 
 - [ ] Enforce the egress allow-list with DNS Firewall from Phase 0 (recommended),
