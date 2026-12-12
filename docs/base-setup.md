@@ -64,7 +64,7 @@ Phase 0; **later** = not needed for Phase 0.
 | Security | AWS Backup | Locked backup vault in prod | Security | enhancement (0B) |
 | Security | AWS Network Firewall | Egress by IP and TLS name | Security | later |
 | Delivery | GitHub Team, Actions on GitHub-hosted runners, Dependabot | Code, review, pipelines | CI/CD | design |
-| Delivery | Terraform 1.17.3 (`mise.toml`), AWS and Cloudflare providers | Infrastructure | CI/CD | detail: exact provider versions, pinned in each root and its lock file |
+| Delivery | Terraform 1.17.3 (`mise.toml`), AWS provider 6.75.0, Cloudflare provider 5.30.0 | Infrastructure | Base | design |
 | Delivery | Go, Docker Buildx, GitHub-hosted ARM64 runners | Services, ops jobs, tests; native ARM64 image build | CI/CD | detail: Go version pin |
 | External | LLM API, partner ERPs | Outbound calls | Security (allow-list) | design |
 
@@ -287,6 +287,22 @@ the Slack workspace in the AWS console once.
 
 A versioned, KMS-encrypted S3 state bucket per account, with S3 native locking.
 Only the Terraform roles and break-glass SSO can write to it.
+
+## Terraform providers
+
+Every root pins its providers exactly, `aws = "6.75.0"` and
+`cloudflare = "5.30.0"`, the latest on 12 Dec 2026. Each root commits its
+`.terraform.lock.hcl` with checksums for every machine that runs Terraform:
+`terraform providers lock -platform=darwin_arm64 -platform=linux_arm64
+-platform=linux_amd64`. Without the Linux checksums, CI fails on the lock file.
+
+Dependabot opens a PR for each new version, and it is reviewed with its plan:
+
+- **AWS** follows semantic versioning; breaking changes come only in a new
+  major version, with an upgrade guide. Minor bumps merge routinely.
+- **Cloudflare** v5 is generated from Cloudflare's API and puts breaking
+  changes in minor releases, so read the changelog before any bump.
+- A new major version of either is its own planned change.
 
 ## First deploy order
 

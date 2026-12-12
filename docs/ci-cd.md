@@ -121,19 +121,24 @@ Steps:
       revision, so the waiter would pass. It also gives up after 10 minutes.
 5. A rollback is a deploy of an earlier tag, or a revert PR.
 
-Choosing the prod tag at run time means anyone with write access can put an
-earlier `main` image back on prod, without a new review. Every such image was
-reviewed code, and that is what makes a fast rollback possible. If that is
-too loose, the prod deploy can refuse any tag but the current `main` HEAD's,
-and a rollback becomes a revert PR. The same restrictions as for ops jobs
-apply here: approval on each run with Enterprise Cloud, or a deploy file
-merged to `main`.
+Prod deploys may pick any tag in the prod repository, so a rollback is one
+deploy of an earlier tag. The cost: anyone with write access can put an
+earlier `main` image back on prod without a new review. Every such image was
+reviewed code, and the deploy run records who chose which tag. An old image
+can bring back a bug or vulnerability that a later commit fixed, so a fix for
+a vulnerability should also expire the affected tags in the prod repository.
+
+Stricter options, if this turns out too loose: refuse any tag but the current
+`main` HEAD's, making a rollback a revert PR; require approval on each run
+with Enterprise Cloud; or deploy from a deploy file merged to `main`.
 
 Workflow hygiene, all Phase 0:
 
 - `id-token: write` only on the jobs that assume a role; the default GitHub token
   read-only.
-- Third-party actions pinned to a commit SHA, kept current by Dependabot.
+- Third-party actions pinned to a commit SHA, kept current by Dependabot,
+  which also bumps the Terraform providers (see
+  [base setup](base-setup.md#terraform-providers)).
 - CODEOWNERS on `.github/workflows/`, `infra/` and `ops/`. A main-branch ruleset
   requires one approval and approval of the latest push, with no bypass.
 - No `pull_request_target` workflows.
