@@ -223,8 +223,9 @@ Ways to restrict who runs prod jobs, and with what values:
 | 2. Run file merged to main | The PR adds a run file, such as `ops/runs/prod/2026-12-12-backfill-x.yaml`, holding the command and arguments. A push to `main` on that path triggers the run. The prod ops workflow has no `workflow_dispatch` trigger | Team | The values are reviewed like code. CODEOWNERS and rulesets can name different approvers per path, for example per team or per job. Slower: every run is a PR |
 | 3. Separate prod ops repo | Prod ops workflows live in their own repo with a small set of people who have write access. `gha-ops-prod` trusts only that repo's `sub`. The job code stays in the app image, run by digest | Team | Limits who can run, but whoever can run still picks the values alone, unless that repo also uses option 1 or 2. Less flexible: a second repo to keep in step with the image and its jobs |
 
-Options 2 and 3 work on GitHub Team; option 1 needs Enterprise Cloud. Which one
-to use for prod is open. Staging runs can stay as plain manual runs.
+Options 2 and 3 work on GitHub Team; option 1 needs Enterprise Cloud. The blueprint
+doesn't pick one: each team chooses for prod, by its plan and how much review
+it wants on each run. Staging runs can stay as plain manual runs.
 
 Credentials and access:
 
