@@ -118,10 +118,6 @@ data "aws_iam_policy_document" "github_deploy" {
     resources = ["arn:aws:ecs:${local.github_arn_prefix}:task/${var.env}-cell/*"]
   }
   statement {
-    actions   = ["logs:GetLogEvents"]
-    resources = ["arn:aws:logs:${local.github_arn_prefix}:log-group:/ecs/${var.env}-*-migrate:log-stream:*"]
-  }
-  statement {
     actions   = ["ec2:DescribeSubnets", "ec2:DescribeSecurityGroups"]
     resources = ["*"]
   }
@@ -173,13 +169,6 @@ data "aws_iam_policy_document" "github_ops" {
   statement {
     actions   = ["ec2:DescribeSubnets", "ec2:DescribeSecurityGroups"]
     resources = ["*"]
-  }
-  statement {
-    actions = ["logs:GetLogEvents"]
-    resources = [
-      "arn:aws:logs:${local.github_arn_prefix}:log-group:/ecs/${var.env}-*-ops:log-stream:*",
-      "arn:aws:logs:${local.github_arn_prefix}:log-group:/ecs/${var.env}-db-bootstrap-*:log-stream:*",
-    ]
   }
   statement {
     actions = ["iam:PassRole"]
