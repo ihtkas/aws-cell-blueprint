@@ -22,6 +22,10 @@ The cell:
 - Outbound traffic limited, by design, to LLM API calls and pulls from partner
   ERP systems.
 
+![Base infrastructure: one cell with two example services, orders and
+billing, each with its own database, on shared or separate Postgres
+instances](diagrams/base-infra.svg)
+
 This doc uses one public service, `api`, and one `worker` as the example.
 The same settings apply to every service, database and queue the modules
 create.

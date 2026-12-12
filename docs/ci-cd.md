@@ -93,6 +93,9 @@ Build and deploy are separate workflows, and either can run by hand
 So a team can build without deploying, deploy an image built earlier, or do
 both in one run. The steps below are the same whichever way they start.
 
+![CI/CD: a build feeds the staging deploy and, for main builds only, the prod
+deploy; ops jobs run in staging or prod](diagrams/ci-cd.svg)
+
 Steps:
 
 1. Pull request: build and test with no AWS access.
