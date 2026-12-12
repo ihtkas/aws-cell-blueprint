@@ -1,4 +1,2 @@
-/.github/workflows/ @ihtkas
-/infra/ @ihtkas
-/deploy/ @ihtkas
-/cmd/*/ops* @ihtkas
+# The owner reviews every non-test change.
+* @ihtkas

@@ -1,7 +1,5 @@
-data "aws_region" "github" {}
-
 locals {
-  github_region      = data.aws_region.github.region
+  github_region      = data.aws_region.current.region
   github_arn_prefix  = "${local.github_region}:${var.account_id}"
   github_cluster_arn = "arn:aws:ecs:${local.github_arn_prefix}:cluster/${var.env}-cell"
   github_subject     = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}:environment:"
@@ -75,7 +73,6 @@ data "aws_iam_policy_document" "github_push" {
       "ecr:PutImage",
       "ecr:BatchGetImage",
       "ecr:GetDownloadUrlForLayer",
-      "ecr:DescribeImages",
       "ecr:DescribeImageScanFindings",
     ]
     resources = ["arn:aws:ecr:${local.github_arn_prefix}:repository/${var.env}-*"]
@@ -84,11 +81,11 @@ data "aws_iam_policy_document" "github_push" {
 
 data "aws_iam_policy_document" "github_deploy" {
   statement {
-    actions   = ["ecr:DescribeImages", "ecr:DescribeImageScanFindings"]
+    actions   = ["ecr:DescribeImageScanFindings"]
     resources = ["arn:aws:ecr:${local.github_arn_prefix}:repository/${var.env}-*"]
   }
   statement {
-    actions   = ["ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition", "ecs:ListTaskDefinitions"]
+    actions   = ["ecs:RegisterTaskDefinition"]
     resources = ["*"]
   }
   statement {
