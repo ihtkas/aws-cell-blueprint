@@ -79,7 +79,19 @@ registers each revision from templates in the repo, for example
 service's desired count sits in a deploy file beside them, so it is reviewed
 like code and set by the same `UpdateService` call.
 
-Pipeline:
+Build and deploy are separate workflows, and either can run by hand
+(`workflow_dispatch`) or on a trigger:
+
+- **Build and push** takes a branch and produces an image. Not every commit
+  needs one: branches build when someone runs it, and `main` builds on push
+  or by hand, as the team prefers.
+- **Deploy** takes an existing image tag and an environment. It can also be
+  called at the end of a build, to deploy what was just built.
+
+So a team can build without deploying, deploy an image built earlier, or do
+both in one run. The steps below are the same whichever way they start.
+
+Steps:
 
 1. Pull request: build and test with no AWS access.
 2. Build and push, once for ARM64 on a GitHub-hosted ARM64 runner, tagged
@@ -95,10 +107,9 @@ Pipeline:
    image-scan-complete`) and fails on critical findings. A scan on push runs
    after the push, so each deploy job checks the findings for its digest
    again before deploying.
-4. Deploy, to staging (any pushed image) or to prod (`main` only). The prod
-   job first fails unless its commit is the current `main` HEAD; otherwise
-   "Re-run jobs" on an old run would put an older image back on prod with no
-   review. Each deploy then:
+4. Deploy, to staging (any image in the staging repository) or to prod (any
+   image in the prod repository, so `main` builds only; the workflow must run
+   from `main`). Each deploy:
    1. registers new revisions of every family (`api`, `worker`, `migrate`,
       `db-bootstrap` and the ops jobs) with the image digest,
    2. runs the `migrate` task and fails unless it exits 0,
@@ -108,7 +119,15 @@ Pipeline:
       `COMPLETED`, and fails on `FAILED`. The `services-stable` waiter isn't
       enough: after a rollback the service is stable again on the old
       revision, so the waiter would pass. It also gives up after 10 minutes.
-5. A rollback is a revert PR.
+5. A rollback is a deploy of an earlier tag, or a revert PR.
+
+Choosing the prod tag at run time means anyone with write access can put an
+earlier `main` image back on prod, without a new review. Every such image was
+reviewed code, and that is what makes a fast rollback possible. If that is
+too loose, the prod deploy can refuse any tag but the current `main` HEAD's,
+and a rollback becomes a revert PR. The same restrictions as for ops jobs
+apply here: approval on each run with Enterprise Cloud, or a deploy file
+merged to `main`.
 
 Workflow hygiene, all Phase 0:
 
@@ -133,13 +152,14 @@ Deployment branch policies do work on Team for private repos.
 
 | Plan | Price per user per month | How approver ≠ requester is enforced | Also gives |
 |---|---|---|---|
-| Team | $4 | The PR review is the approval: main needs a non-author code-owner approval, and merging triggers the deploy. Ops workflows are reviewed this way, but their run-time inputs are not | Branch policies on environments |
+| Team | $4 | The PR review is the approval: main needs a non-author code-owner approval, and only `main` can deploy to prod. Which `main` image to deploy, and ops jobs' run-time inputs, are not reviewed | Branch policies on environments |
 | Enterprise Cloud | $21 | Required reviewers on the production and prod-ops environments, with prevent self-review, plus the PR review | SAML SSO for GitHub and the audit log API |
 
 This design assumes GitHub Team. The prod approval for deploys is a
 non-author code-owner approval on the PR, followed by the merge to main. Only
 `main` can use the `production` and `prod-ops` environments, so no unreviewed
-code reaches prod. For ops jobs this covers the job and its workflow, not the
+code reaches prod. Which reviewed image runs is chosen at deploy time (see
+above). For ops jobs this covers the job and its workflow, not the
 inputs typed when it is run (see below). Upgrade to Enterprise Cloud later, when a regulated
 partner asks for SAML SSO or a separate approval click right before each prod
 run.
