@@ -58,7 +58,7 @@ func newToken(t *testing.T, callee string) string {
 		Region:      region,
 		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "SESSION")),
 	})
-	tok, err := Token(context.Background(), sts.NewPresignClient(c), callee)
+	tok, err := presign(context.Background(), sts.NewPresignClient(c), callee)
 	if err != nil {
 		t.Fatal(err)
 	}

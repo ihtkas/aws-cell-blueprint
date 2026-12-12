@@ -34,9 +34,9 @@ type token struct {
 	Headers http.Header `json:"headers"`
 }
 
-// Token presigns GetCallerIdentity for callee, with the callee's name as a
+// presign signs GetCallerIdentity for callee, with the callee's name as a
 // signed header, valid for 60 seconds.
-func Token(ctx context.Context, p Presigner, callee string) (string, error) {
+func presign(ctx context.Context, p Presigner, callee string) (string, error) {
 	req, err := p.PresignGetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, func(o *sts.PresignOptions) {
 		o.ClientOptions = append(o.ClientOptions, func(so *sts.Options) {
 			so.APIOptions = append(so.APIOptions,
@@ -80,7 +80,7 @@ func (s *TokenSource) Token(ctx context.Context, callee string) (string, error) 
 	if t, ok := s.tokens[callee]; ok && now.Before(t.refresh) {
 		return t.token, nil
 	}
-	tok, err := Token(ctx, s.presigner, callee)
+	tok, err := presign(ctx, s.presigner, callee)
 	if err != nil {
 		return "", err
 	}
