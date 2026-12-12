@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"sync"
+	"time"
 
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -38,7 +41,7 @@ func Token(ctx context.Context, p Presigner, callee string) (string, error) {
 		o.ClientOptions = append(o.ClientOptions, func(so *sts.Options) {
 			so.APIOptions = append(so.APIOptions,
 				smithyhttp.SetHeaderValue(calleeHeader, callee),
-				smithyhttp.SetHeaderValue("X-Amz-Expires", "60"),
+				smithyhttp.SetHeaderValue("X-Amz-Expires", strconv.Itoa(maxExpirySecs)),
 			)
 		})
 	})
@@ -50,4 +53,37 @@ func Token(ctx context.Context, p Presigner, callee string) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// TokenSource reuses a token per callee until 10 seconds before it expires,
+// so a callee sends STS about one request a minute per caller.
+type TokenSource struct {
+	presigner Presigner
+
+	mu     sync.Mutex
+	tokens map[string]sourced
+}
+
+type sourced struct {
+	token   string
+	refresh time.Time
+}
+
+func NewTokenSource(p Presigner) *TokenSource {
+	return &TokenSource{presigner: p, tokens: map[string]sourced{}}
+}
+
+func (s *TokenSource) Token(ctx context.Context, callee string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if t, ok := s.tokens[callee]; ok && now.Before(t.refresh) {
+		return t.token, nil
+	}
+	tok, err := Token(ctx, s.presigner, callee)
+	if err != nil {
+		return "", err
+	}
+	s.tokens[callee] = sourced{token: tok, refresh: now.Add((maxExpirySecs - 10) * time.Second)}
+	return tok, nil
 }

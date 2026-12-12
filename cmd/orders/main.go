@@ -9,26 +9,23 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ihtkas/aws-cell-blueprint/internal/migrate"
-	"github.com/ihtkas/aws-cell-blueprint/internal/pg"
+	"github.com/ihtkas/aws-cell-blueprint/internal/app"
 	"github.com/ihtkas/aws-cell-blueprint/internal/s2s"
 	"github.com/ihtkas/aws-cell-blueprint/internal/secrets"
 )
@@ -55,7 +52,7 @@ func run(ctx context.Context, args []string) error {
 	case "serve":
 		return serve(ctx)
 	case "migrate":
-		return runMigrate(ctx)
+		return app.Migrate(ctx, migrations)
 	case "ops":
 		if len(args) < 2 {
 			return errors.New("usage: orders ops <job> --k=v")
@@ -66,52 +63,12 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-// env returns the named variables, or an error naming every one that is unset.
-func env(names ...string) (map[string]string, error) {
-	vals := map[string]string{}
-	var missing []string
-	for _, n := range names {
-		v := os.Getenv(n)
-		if v == "" {
-			missing = append(missing, n)
-		}
-		vals[n] = v
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("missing environment: %s", strings.Join(missing, ", "))
-	}
-	return vals, nil
-}
-
-func awsConfig(ctx context.Context) (aws.Config, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return aws.Config{}, err
-	}
-	if cfg.Region == "" {
-		return aws.Config{}, errors.New("no AWS region configured")
-	}
-	return cfg, nil
-}
-
-func connect(ctx context.Context, cfg aws.Config, secretID string) (*pgx.Conn, error) {
-	s, err := pg.SecretString(ctx, secretsmanager.NewFromConfig(cfg), secretID)
-	if err != nil {
-		return nil, err
-	}
-	c, err := pg.ConfigFromSecret(s)
-	if err != nil {
-		return nil, err
-	}
-	return pg.Connect(ctx, c)
-}
-
 func serve(ctx context.Context) error {
-	e, err := env("APP_ENV", "SECRET_PARTS", "DB_SECRET_ID", "PORT", "S2S_CALLERS", "QUEUE_URL")
+	e, err := app.Env("APP_ENV", "SECRET_PARTS", "DB_SECRET_ID", "PORT", "S2S_CALLERS", "QUEUE_URL")
 	if err != nil {
 		return err
 	}
-	cfg, err := awsConfig(ctx)
+	cfg, err := app.AWSConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -122,47 +79,23 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	conn, err := connect(ctx, cfg, e["DB_SECRET_ID"])
+	pool, err := app.Pool(ctx, cfg, e["DB_SECRET_ID"])
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer pool.Close()
 
-	a := &api{conn: conn, sqs: sqs.NewFromConfig(cfg), queueURL: e["QUEUE_URL"]}
+	a := &api{db: pool, sqs: sqs.NewFromConfig(cfg), queueURL: e["QUEUE_URL"]}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("POST /orders", a.create)
+	mux.Handle("POST /orders", http.MaxBytesHandler(http.HandlerFunc(a.create), 1<<20))
 	mux.HandleFunc("GET /orders/{id}", a.get)
 	mux.Handle("GET /internal/orders/{id}", verifier.Middleware(http.HandlerFunc(a.get)))
-	return listen(ctx, ":"+e["PORT"], mux)
-}
-
-// listen serves until ctx ends, then lets requests in flight finish.
-func listen(ctx context.Context, addr string, h http.Handler) error {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("serving", "addr", addr)
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
-		return err
-	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return app.Listen(ctx, ":"+e["PORT"], mux)
 }
 
 type api struct {
-	// A pgx.Conn is not safe for concurrent use.
-	mu       sync.Mutex
-	conn     *pgx.Conn
+	db       *pgxpool.Pool
 	sqs      *sqs.Client
 	queueURL string
 }
@@ -184,13 +117,13 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int64
-	a.mu.Lock()
-	err := a.conn.QueryRow(r.Context(), `insert into orders (item, amount_cents) values ($1, $2) returning id`, in.Item, in.AmountCents).Scan(&id)
-	a.mu.Unlock()
+	err := a.db.QueryRow(r.Context(), `insert into orders (item, amount_cents) values ($1, $2) returning id`, in.Item, in.AmountCents).Scan(&id)
 	if err != nil {
 		internalError(w, r, "insert order", err)
 		return
 	}
+	// A real service would write the message to an outbox in the insert's
+	// transaction; this mock doesn't, so a failed send leaves an uncharged order.
 	msg, err := json.Marshal(map[string]int64{"order_id": id})
 	if err != nil {
 		internalError(w, r, "encode message", err)
@@ -210,10 +143,8 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var o order
-	a.mu.Lock()
-	err = a.conn.QueryRow(r.Context(), `select id, item, amount_cents, created_at from orders where id = $1`, id).
+	err = a.db.QueryRow(r.Context(), `select id, item, amount_cents, created_at from orders where id = $1`, id).
 		Scan(&o.ID, &o.Item, &o.AmountCents, &o.CreatedAt)
-	a.mu.Unlock()
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -238,28 +169,7 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 	}
 }
 
-func runMigrate(ctx context.Context) error {
-	e, err := env("DB_SECRET_ID")
-	if err != nil {
-		return err
-	}
-	cfg, err := awsConfig(ctx)
-	if err != nil {
-		return err
-	}
-	conn, err := connect(ctx, cfg, e["DB_SECRET_ID"])
-	if err != nil {
-		return err
-	}
-	defer conn.Close(context.Background())
-	sub, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		return err
-	}
-	return migrate.Run(ctx, conn, sub)
-}
-
-func ops(ctx context.Context, job string, args []string) error {
+func ops(ctx context.Context, job string, args []string) (err error) {
 	if job != "count-orders" {
 		return fmt.Errorf("unknown ops job %q", job)
 	}
@@ -275,19 +185,19 @@ func ops(ctx context.Context, job string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("--since must be YYYY-MM-DD: %w", err)
 	}
-	e, err := env("DB_SECRET_ID")
+	e, err := app.Env("DB_SECRET_ID")
 	if err != nil {
 		return err
 	}
-	cfg, err := awsConfig(ctx)
+	cfg, err := app.AWSConfig(ctx)
 	if err != nil {
 		return err
 	}
-	conn, err := connect(ctx, cfg, e["DB_SECRET_ID"])
+	conn, err := app.Connect(ctx, cfg, e["DB_SECRET_ID"])
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer func() { err = errors.Join(err, conn.Close(context.Background())) }()
 	var n int64
 	if err := conn.QueryRow(ctx, `select count(*) from orders where created_at >= $1`, day).Scan(&n); err != nil {
 		return err

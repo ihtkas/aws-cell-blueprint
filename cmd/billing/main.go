@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,14 +19,12 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ihtkas/aws-cell-blueprint/internal/migrate"
-	"github.com/ihtkas/aws-cell-blueprint/internal/pg"
+	"github.com/ihtkas/aws-cell-blueprint/internal/app"
 	"github.com/ihtkas/aws-cell-blueprint/internal/s2s"
 	"github.com/ihtkas/aws-cell-blueprint/internal/secrets"
 )
@@ -54,74 +51,34 @@ func run(ctx context.Context, args []string) error {
 	case "serve":
 		return serve(ctx)
 	case "migrate":
-		return runMigrate(ctx)
+		return app.Migrate(ctx, migrations)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
 }
 
-// env returns the named variables, or an error naming every one that is unset.
-func env(names ...string) (map[string]string, error) {
-	vals := map[string]string{}
-	var missing []string
-	for _, n := range names {
-		v := os.Getenv(n)
-		if v == "" {
-			missing = append(missing, n)
-		}
-		vals[n] = v
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("missing environment: %s", strings.Join(missing, ", "))
-	}
-	return vals, nil
-}
-
-func awsConfig(ctx context.Context) (aws.Config, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return aws.Config{}, err
-	}
-	if cfg.Region == "" {
-		return aws.Config{}, errors.New("no AWS region configured")
-	}
-	return cfg, nil
-}
-
-func connect(ctx context.Context, cfg aws.Config, secretID string) (*pgx.Conn, error) {
-	s, err := pg.SecretString(ctx, secretsmanager.NewFromConfig(cfg), secretID)
-	if err != nil {
-		return nil, err
-	}
-	c, err := pg.ConfigFromSecret(s)
-	if err != nil {
-		return nil, err
-	}
-	return pg.Connect(ctx, c)
-}
-
 func serve(ctx context.Context) error {
-	e, err := env("SECRET_PARTS", "DB_SECRET_ID", "PORT", "QUEUE_URL", "ORDERS_URL")
+	e, err := app.Env("SECRET_PARTS", "DB_SECRET_ID", "PORT", "QUEUE_URL", "ORDERS_URL")
 	if err != nil {
 		return err
 	}
-	cfg, err := awsConfig(ctx)
+	cfg, err := app.AWSConfig(ctx)
 	if err != nil {
 		return err
 	}
 	if _, err := secrets.Load(ctx, secretsmanager.NewFromConfig(cfg), strings.Split(e["SECRET_PARTS"], ",")); err != nil {
 		return err
 	}
-	conn, err := connect(ctx, cfg, e["DB_SECRET_ID"])
+	pool, err := app.Pool(ctx, cfg, e["DB_SECRET_ID"])
 	if err != nil {
 		return err
 	}
-	defer conn.Close(context.Background())
+	defer pool.Close()
 
 	w := &worker{
-		conn:      conn,
+		db:        pool,
 		sqs:       sqs.NewFromConfig(cfg),
-		presigner: sts.NewPresignClient(sts.NewFromConfig(cfg)),
+		tokens:    s2s.NewTokenSource(sts.NewPresignClient(sts.NewFromConfig(cfg))),
 		http:      &http.Client{Timeout: 10 * time.Second},
 		queueURL:  e["QUEUE_URL"],
 		ordersURL: strings.TrimSuffix(e["ORDERS_URL"], "/"),
@@ -133,39 +90,17 @@ func serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errc := make(chan error, 2)
-	go func() { errc <- listen(ctx, ":"+e["PORT"], mux) }()
+	go func() { errc <- app.Listen(ctx, ":"+e["PORT"], mux) }()
 	go func() { errc <- w.poll(ctx) }()
 	first := <-errc
 	cancel()
 	return errors.Join(first, <-errc)
 }
 
-// listen serves until ctx ends, then lets requests in flight finish.
-func listen(ctx context.Context, addr string, h http.Handler) error {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("serving", "addr", addr)
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
-		return err
-	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
-}
-
 type worker struct {
-	conn      *pgx.Conn
+	db        *pgxpool.Pool
 	sqs       *sqs.Client
-	presigner s2s.Presigner
+	tokens    *s2s.TokenSource
 	http      *http.Client
 	queueURL  string
 	ordersURL string
@@ -176,8 +111,9 @@ type worker struct {
 func (w *worker) poll(ctx context.Context) error {
 	for {
 		out, err := w.sqs.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
-			QueueUrl:            &w.queueURL,
-			MaxNumberOfMessages: 10,
+			QueueUrl: &w.queueURL,
+			// One at a time, so handling never outlives the 60-second visibility.
+			MaxNumberOfMessages: 1,
 			WaitTimeSeconds:     20,
 		})
 		if ctx.Err() != nil {
@@ -191,6 +127,7 @@ func (w *worker) poll(ctx context.Context) error {
 				slog.ErrorContext(ctx, "message failed", "message_id", aws.ToString(m.MessageId), "error", err)
 				continue
 			}
+			// Not fatal: SQS delivers it again and the charge insert is idempotent.
 			if _, err := w.sqs.DeleteMessage(ctx, &sqs.DeleteMessageInput{QueueUrl: &w.queueURL, ReceiptHandle: m.ReceiptHandle}); err != nil {
 				slog.ErrorContext(ctx, "delete message", "message_id", aws.ToString(m.MessageId), "error", err)
 			}
@@ -209,7 +146,7 @@ func (w *worker) handle(ctx context.Context, body string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := w.conn.Exec(ctx, `insert into charges (order_id, amount_cents) values ($1, $2) on conflict do nothing`, msg.OrderID, amount); err != nil {
+	if _, err := w.db.Exec(ctx, `insert into charges (order_id, amount_cents) values ($1, $2) on conflict do nothing`, msg.OrderID, amount); err != nil {
 		return fmt.Errorf("insert charge: %w", err)
 	}
 	slog.InfoContext(ctx, "order charged", "order_id", msg.OrderID)
@@ -217,7 +154,7 @@ func (w *worker) handle(ctx context.Context, body string) error {
 }
 
 func (w *worker) orderAmount(ctx context.Context, id int64) (int64, error) {
-	tok, err := s2s.Token(ctx, w.presigner, "orders")
+	tok, err := w.tokens.Token(ctx, "orders")
 	if err != nil {
 		return 0, fmt.Errorf("s2s token: %w", err)
 	}
@@ -242,25 +179,4 @@ func (w *worker) orderAmount(ctx context.Context, id int64) (int64, error) {
 		return 0, fmt.Errorf("decode order %d: %w", id, err)
 	}
 	return o.AmountCents, nil
-}
-
-func runMigrate(ctx context.Context) error {
-	e, err := env("DB_SECRET_ID")
-	if err != nil {
-		return err
-	}
-	cfg, err := awsConfig(ctx)
-	if err != nil {
-		return err
-	}
-	conn, err := connect(ctx, cfg, e["DB_SECRET_ID"])
-	if err != nil {
-		return err
-	}
-	defer conn.Close(context.Background())
-	sub, err := fs.Sub(migrations, "migrations")
-	if err != nil {
-		return err
-	}
-	return migrate.Run(ctx, conn, sub)
 }

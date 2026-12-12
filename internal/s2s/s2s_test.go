@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
@@ -126,5 +127,25 @@ func TestVerifyRejects(t *testing.T) {
 				t.Fatalf("rejected by the stand-in, not the verifier: %v", err)
 			}
 		})
+	}
+}
+
+type countingPresigner struct{ calls int }
+
+func (p *countingPresigner) PresignGetCallerIdentity(context.Context, *sts.GetCallerIdentityInput, ...func(*sts.PresignOptions)) (*v4.PresignedHTTPRequest, error) {
+	p.calls++
+	return &v4.PresignedHTTPRequest{URL: fmt.Sprintf("https://sts/%d", p.calls)}, nil
+}
+
+func TestTokenSourceReusesPerCallee(t *testing.T) {
+	p := &countingPresigner{}
+	s := NewTokenSource(p)
+	for _, callee := range []string{"orders", "orders", "payments"} {
+		if _, err := s.Token(context.Background(), callee); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.calls != 2 {
+		t.Fatalf("presigned %d times, want 2", p.calls)
 	}
 }

@@ -50,7 +50,12 @@ func NewVerifier(ctx context.Context, id Identity, name, env, region string, cal
 	if out.Account == nil || *out.Account == "" {
 		return nil, errors.New("own identity has no account")
 	}
-	return newVerifier(name, env, *out.Account, region, callers, &http.Client{Timeout: 5 * time.Second}), nil
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		// Only the STS host checked in request may answer.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return newVerifier(name, env, *out.Account, region, callers, client), nil
 }
 
 func newVerifier(name, env, account, region string, callers []string, client *http.Client) *Verifier {
@@ -141,7 +146,13 @@ func (v *Verifier) request(ctx context.Context, tok string) (*http.Request, time
 		return nil, time.Time{}, err
 	}
 	req.Header.Set(calleeHeader, callee)
-	return req, signed.Add(time.Duration(secs) * time.Second), nil
+	// A token dated in the future must not stay cached past its lifetime.
+	lifetime := time.Duration(secs) * time.Second
+	expires := signed.Add(lifetime)
+	if limit := time.Now().Add(lifetime); limit.Before(expires) {
+		expires = limit
+	}
+	return req, expires, nil
 }
 
 func (v *Verifier) send(req *http.Request) (string, error) {
@@ -184,14 +195,6 @@ func (v *Verifier) callerFromARN(arn string) (string, error) {
 	return "", fmt.Errorf("caller role %q is not allowed", role)
 }
 
-type callerKey struct{}
-
-// Caller returns the service that Middleware verified.
-func Caller(ctx context.Context) string {
-	c, _ := ctx.Value(callerKey{}).(string)
-	return c
-}
-
 // Middleware answers 401 without a token and 403 when it fails to verify.
 func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -200,12 +203,11 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "missing "+Header, http.StatusUnauthorized)
 			return
 		}
-		caller, err := v.Verify(r.Context(), tok)
-		if err != nil {
+		if _, err := v.Verify(r.Context(), tok); err != nil {
 			slog.WarnContext(r.Context(), "s2s rejected", "error", err)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
+		next.ServeHTTP(w, r)
 	})
 }

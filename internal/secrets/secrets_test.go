@@ -54,3 +54,21 @@ func TestLoadRejects(t *testing.T) {
 		})
 	}
 }
+
+// partial returns one value and an error for the other part, as Secrets
+// Manager does for a part that has no value yet.
+type partial struct{}
+
+func (partial) BatchGetSecretValue(context.Context, *secretsmanager.BatchGetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.BatchGetSecretValueOutput, error) {
+	return &secretsmanager.BatchGetSecretValueOutput{
+		SecretValues: []types.SecretValueEntry{{Name: aws.String(names[0]), SecretString: aws.String(`{"a":"1"}`)}},
+		Errors:       []types.APIErrorType{{SecretId: aws.String(names[1]), ErrorCode: aws.String("ResourceNotFoundException")}},
+	}, nil
+}
+
+func TestLoadRejectsPartialErrors(t *testing.T) {
+	_, err := Load(context.Background(), partial{}, names)
+	if err == nil || !strings.Contains(err.Error(), names[1]) {
+		t.Fatalf("err = %v, want an error naming %s", err, names[1])
+	}
+}
