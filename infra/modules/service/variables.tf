@@ -47,6 +47,12 @@ variable "secret_parts" {
   }
 }
 
+# A plain flag, because the instance's group id is unknown until apply and
+# count must be known at plan.
+variable "has_db" {
+  type = bool
+}
+
 variable "db_security_group_id" {
   type = string
 }

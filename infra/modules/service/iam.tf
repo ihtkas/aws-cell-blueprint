@@ -58,7 +58,7 @@ data "aws_iam_policy_document" "task" {
     actions = ["secretsmanager:GetSecretValue"]
     resources = concat(
       aws_secretsmanager_secret.app[*].arn,
-      local.has_db ? [aws_secretsmanager_secret.db["app"].arn] : [],
+      var.has_db ? [aws_secretsmanager_secret.db["app"].arn] : [],
     )
   }
 
@@ -76,14 +76,14 @@ resource "aws_iam_role_policy" "task" {
 }
 
 resource "aws_iam_role" "migrate_task" {
-  count              = local.has_db ? 1 : 0
+  count              = var.has_db ? 1 : 0
   name               = "${local.full_name}-migrate-task"
   path               = "/cell-tasks/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
 }
 
 data "aws_iam_policy_document" "migrate_task" {
-  count = local.has_db ? 1 : 0
+  count = var.has_db ? 1 : 0
 
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
@@ -92,21 +92,21 @@ data "aws_iam_policy_document" "migrate_task" {
 }
 
 resource "aws_iam_role_policy" "migrate_task" {
-  count  = local.has_db ? 1 : 0
+  count  = var.has_db ? 1 : 0
   name   = "secrets"
   role   = aws_iam_role.migrate_task[0].id
   policy = data.aws_iam_policy_document.migrate_task[0].json
 }
 
 resource "aws_iam_role" "ops_task" {
-  count              = local.has_db ? 1 : 0
+  count              = var.has_db ? 1 : 0
   name               = "${local.full_name}-ops-task"
   path               = "/cell-ops/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
 }
 
 data "aws_iam_policy_document" "ops_task" {
-  count = local.has_db ? 1 : 0
+  count = var.has_db ? 1 : 0
 
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
@@ -115,7 +115,7 @@ data "aws_iam_policy_document" "ops_task" {
 }
 
 resource "aws_iam_role_policy" "ops_task" {
-  count  = local.has_db ? 1 : 0
+  count  = var.has_db ? 1 : 0
   name   = "secrets"
   role   = aws_iam_role.ops_task[0].id
   policy = data.aws_iam_policy_document.ops_task[0].json

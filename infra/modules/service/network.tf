@@ -35,7 +35,7 @@ resource "aws_vpc_security_group_egress_rule" "https" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_db" {
-  count                        = local.has_db ? 1 : 0
+  count                        = var.has_db ? 1 : 0
   security_group_id            = aws_security_group.this.id
   referenced_security_group_id = var.db_security_group_id
   ip_protocol                  = "tcp"
@@ -44,7 +44,7 @@ resource "aws_vpc_security_group_egress_rule" "to_db" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_service" {
-  count                        = local.has_db ? 1 : 0
+  count                        = var.has_db ? 1 : 0
   security_group_id            = var.db_security_group_id
   referenced_security_group_id = aws_security_group.this.id
   ip_protocol                  = "tcp"

@@ -9,7 +9,3 @@ output "task_role_name" {
 output "task_role_arn" {
   value = aws_iam_role.task.arn
 }
-
-output "db_secret_arns" {
-  value = [for s in aws_secretsmanager_secret.db : s.arn]
-}
