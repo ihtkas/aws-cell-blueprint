@@ -348,10 +348,13 @@ From an empty AWS organization:
    and `prod-ops` environments with their branch policies; each role's ARN as
    an environment variable, from the apply's outputs; the `main` ruleset and
    CODEOWNERS; the org's immutable subject claims; run log retention.
-7. Merge to `main`. The deploy registers the task definitions, then stops at
-   the migration step, because no database users exist yet.
-8. Run each instance's `db-bootstrap` ops job in each environment, then
-   re-run the deploy.
+7. In each environment, run the `build` workflow for the `db-bootstrap` image
+   with a deploy, which registers its task definitions. Then run each
+   instance's `db-bootstrap` ops job, which creates the database users.
+8. Put a value into each `<env>/apps/<svc>-N` secret, `{}` if the service
+   needs none. Terraform creates them empty, and a service won't start
+   while one has no value.
+9. Build and deploy `orders` and `billing`.
 
 ## Missing pieces
 

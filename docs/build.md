@@ -159,7 +159,7 @@ below with `for_each`.
 | `db_security_group_id` | The instance's group, or null when the service has no database |
 | `ecr_keep_images` | |
 
-Outputs: `security_group_id`, `task_role_name`, `task_role_arn`.
+Outputs: `security_group_id`, `task_role_name`.
 
 It creates the repository and its lifecycle policy, log groups, roles,
 security group, empty secrets, a placeholder task definition (image
@@ -186,7 +186,7 @@ the same way.
 `db_bootstrap_repository_arn`. Creates the KMS key, parameter group, subnet
 group, security group, log group, the instance (RDS-managed master password),
 and the `db-bootstrap` task and execution roles, log group and security
-group. Outputs `security_group_id`, `address`, `identifier`.
+group. Output `security_group_id`.
 `service_db_secret_arns` holds ARN patterns built from the names,
 `arn:aws:secretsmanager:<region>:<account>:secret:<env>/db/<svc>/*`, one per
 service on the instance; reading the service module's secrets instead would
@@ -195,7 +195,7 @@ make the two module calls depend on each other.
 `queue`: inputs `env`, `name`, `consumer_task_role_name`,
 `producer_task_role_names`, `visibility_timeout`, `alarm_topic_arn`. Creates
 the queue, its DLQ, both queue policies, the IAM policies on the consumer and
-producer roles, and the DLQ alarm. Outputs `url`, `arn`.
+producer roles, and the DLQ alarm. No outputs.
 
 ## Images
 
@@ -250,6 +250,9 @@ the signed callee is itself.
   }
 }
 ```
+
+A fork edits `InternalDomain` to match its `internal_domain` in
+`terraform.tfvars`. It is the private zone's name, so committing it is safe.
 
 `deploy/taskdefs/<family>.json` is a `RegisterTaskDefinition` input in Go
 `text/template` syntax, with `{{.Env}}`, `{{.AccountID}}`, `{{.Region}}`,
