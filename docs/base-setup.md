@@ -52,7 +52,7 @@ Phase 0; **later** = not needed for Phase 0.
 | Compute | ECS on Fargate | One cluster per account: one service per app service, plus one-off `ops`, `migrate` and `db-bootstrap` tasks, on ARM64 | Base, CI/CD | detail: sizes |
 | Traffic between services | One internal ALB, Route 53 private hosted zone | HTTPS calls between services; callers checked by each service | Services | design |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
-| Data | RDS for PostgreSQL | One instance per data owner, on a Graviton class, TLS required | Base, Services | detail: instance, storage, backup retention |
+| Data | RDS for PostgreSQL | Any number of instances, each holding one or more services' databases; Graviton class, TLS required | Base, Services | detail: instance, storage, backup retention |
 | Data | Secrets Manager | One sequence of JSON secrets per service; one secret per database user | Base, Services | design; detail: who loads the LLM and ERP values |
 | Data | KMS | Encryption for RDS, secrets, logs, state | Base | design: customer-managed key for RDS, AWS-managed keys elsewhere |
 | Data | S3 | Terraform state | Base | design |
@@ -227,19 +227,23 @@ hosted ARM64 runners.
   instance exports its `postgresql` log to CloudWatch, kept 180 days. RDS
   itself keeps logs only a few days.
 - **Safety:** deletion protection on, and a final snapshot on delete.
-- **Users,** each with its own secret, `<env>/db/<database>/<user>`, in the
-  format Secrets Manager's rotation expects:
+- **Instances and databases:** each service gets its own database, and an
+  instance can hold several; see [Services](services.md#databases).
+- **Users,** per service database, each with its own secret,
+  `<env>/db/<service>/<user>`, in the format Secrets Manager's rotation
+  expects:
 
 | User | Used by | Rights |
 |---|---|---|
-| Master | `db-bootstrap` task only | Managed by RDS, which rotates its secret every 7 days by default |
+| Master, one per instance | That instance's `db-bootstrap` task only | Managed by RDS, which rotates its secret every 7 days by default |
 | Migration | `migrate` task | Owns the schema and its tables |
 | App | `api` and `worker` | Reads and writes the tables; can't change the schema |
 | Ops | Ops jobs | What the jobs need, granted per job |
 
-Terraform creates the three secrets with no value, so no password lands in
-Terraform state. The `db-bootstrap` task creates the migration, app and ops
-users and their grants, and writes each generated password into its secret. It runs once, as an ops job, before the first migration: the database
+Terraform creates each service's three secrets with no value, so no password
+lands in Terraform state. The instance's `db-bootstrap` task creates each
+service's database, users and grants, and writes each generated password into
+its secret. It runs once, as an ops job, before the first migration: the database
 is in private subnets, so nothing outside the VPC can reach it.
 
 ## Task roles and logs
@@ -253,7 +257,7 @@ family, kept 180 days.
 | `api` | `sqs:SendMessage` on the queue; read `<env>/apps/api-*` and the app database user's secret | Pull from its own ECR repository; write to its own log group |
 | `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue; read `<env>/apps/worker-*` and the app database user's secret | Same |
 | `migrate` | Read the migration user's secret | Same |
-| `db-bootstrap` | Read the master secret; `secretsmanager:PutSecretValue` on the migration, app and ops secrets | Same |
+| `db-bootstrap`, per instance | Read that instance's master secret; `secretsmanager:PutSecretValue` on the database secrets of the services placed on it | Same |
 | Ops jobs | Read the ops user's secret; more per job | Same |
 
 Each task reads its own secrets at start with its task role
@@ -339,7 +343,8 @@ From an empty AWS organization:
    CODEOWNERS; the org's immutable subject claims; run log retention.
 7. Merge to `main`. The deploy registers the task definitions, then stops at
    the migration step, because no database users exist yet.
-8. Run the `db-bootstrap` ops job in each environment, then re-run the deploy.
+8. Run each instance's `db-bootstrap` ops job in each environment, then
+   re-run the deploy.
 
 ## Missing pieces
 

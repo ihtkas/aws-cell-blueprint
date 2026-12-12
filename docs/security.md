@@ -37,7 +37,7 @@ address. Only Network Firewall enforces by IP and TLS name.
   of exact names: the LLM API, partner ERPs, and the
   regional AWS endpoints the tasks use. Those are ECR API, ECR Docker under
   our own account ID, the ECR image-layer bucket, CloudWatch Logs, Secrets
-  Manager, STS, KMS and SQS; each database's endpoint name, which Terraform
+  Manager, STS, KMS and SQS; each database instance's endpoint name, which Terraform
   knows after it creates the instance; and each internal service name, such
   as `orders.internal.example.com`. Without these the tasks can't find the
   databases or each other. If GuardDuty Runtime Monitoring is turned on, its
@@ -55,8 +55,9 @@ address. Only Network Firewall enforces by IP and TLS name.
   and the ECR image-layer bucket.
 - **What's left open:** a compromised container can still reach a
   hard-coded IP address on port 443. Flow logs record it, but nothing blocks
-  it until Network Firewall is added. Any AWS service the app starts using
-  needs its name added first.
+  it until Network Firewall is added, or until the egress service in
+  [Services](services.md#optional-one-way-in-one-way-out) is chosen. Any AWS
+  service the app starts using needs its name added first.
 - **Later:** add Network Firewall only if a bank's contract asks for it.
 
 ## VPC flow logs

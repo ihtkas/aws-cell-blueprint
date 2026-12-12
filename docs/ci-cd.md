@@ -113,8 +113,7 @@ Steps:
    image in the prod repository, so `main` builds only; the workflow must run
    from `main`). Each deploy:
    1. registers new revisions of the service's families (the service, its
-      ops jobs, and `migrate` and `db-bootstrap` if it owns a database) with
-      the image digest,
+      ops jobs, and `migrate` if it has a database) with the image digest,
    2. runs the `migrate` task and fails unless it exits 0,
    3. updates both services, with the deployment circuit breaker set to roll
       back,
