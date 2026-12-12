@@ -41,7 +41,7 @@ Phase 0; **later** = not needed for Phase 0.
 | Network | Security groups | Traffic rules | Base | design |
 | Traffic in | Cloudflare (DNS, proxy) | Public DNS zone and proxy in front of the ALB | Base | design |
 | Traffic in | Application Load Balancer | HTTPS from Cloudflare to the API service | Base | detail: listener, target group, health check |
-| Traffic in | ACM certificate | TLS on the ALB listener, validated by a DNS record in Cloudflare | Base | design |
+| Traffic in | ACM certificate | TLS on the ALB listener, one per account, validated by a DNS-only record in Cloudflare | Base | design |
 | Compute | ECR | Image store per account; ECS pulls the image from it | CI/CD | design |
 | Compute | ECS on Fargate | `api` and `worker` services, one-off `ops` tasks, on ARM64 | Base, CI/CD | detail: sizes |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
@@ -133,9 +133,42 @@ zone is in [Security](security.md#r9-load-balancer-only-through-cloudflare).
 The public zone stays on Cloudflare. Its registrar requires Cloudflare's
 nameservers, and its proxy, which the origin lock relies on, needs
 Cloudflare to host the zone on any plan below Business. Terraform manages the
-records with the Cloudflare provider. The ALB uses an ACM certificate,
-validated by a DNS record that Terraform writes in Cloudflare, so Cloudflare
-can run in Full (strict) mode.
+records with the Cloudflare provider.
+
+TLS runs on two connections, each with its own certificate:
+
+| Connection | Certificate |
+|---|---|
+| Client to Cloudflare | Cloudflare's free edge certificate (Universal SSL), managed by Cloudflare |
+| Cloudflare to the ALB | A public ACM certificate on the ALB, one per account |
+
+Hostnames are one level below the zone, so the free edge certificate covers
+them: `api.example.com` for prod and `staging-api.example.com` for staging.
+A name like `api.staging.example.com` would need Cloudflare's paid Advanced
+Certificate Manager.
+
+ACM, in each account:
+
+- One public certificate for that environment's hostnames.
+- DNS validation. Terraform writes the validation CNAME in Cloudflare as DNS
+  only, not proxied; a proxied record fails validation. ACM renews the
+  certificate automatically while the record stays in place.
+
+ALB:
+
+- One HTTPS listener on 443 with the ACM certificate and the
+  `ELBSecurityPolicy-TLS13-1-2-2021-06` policy, which allows TLS 1.2 and 1.3.
+- No listener on port 80. Cloudflare redirects HTTP to HTTPS at the edge.
+
+Cloudflare zone settings, in Terraform:
+
+- SSL mode Full (strict), so Cloudflare checks the ALB's certificate.
+- Always Use HTTPS.
+- Minimum TLS version 1.2.
+- HSTS once every hostname serves HTTPS.
+
+A Cloudflare Origin CA certificate could replace ACM on the ALB, but only
+Cloudflare trusts it, and once imported into ACM it doesn't renew.
 
 ## Compute: ARM64
 
@@ -190,8 +223,7 @@ Only the Terraform roles and break-glass SSO can write to it.
 
 ## Missing pieces
 
-1. **ALB details.** An HTTPS listener, one target group for `api`, and its
-   health check path.
+1. **ALB details.** One target group for `api` and its health check path.
 2. **Alarms.** Which ones: for example 5xx rate, unhealthy targets, failed
    tasks, database CPU and storage, and DLQ depth.
 3. **App secrets.** The app's database user, the migration user, the LLM API
