@@ -1,0 +1,32 @@
+{
+  "family": "{{.Env}}-orders-ops",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-orders-exec",
+  "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-ops/{{.Env}}-orders-ops-task",
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "image": "{{.Image}}",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "command": ["ops"],
+      "environment": [
+        { "name": "APP_ENV", "value": "{{.Env}}" },
+        { "name": "DB_SECRET_ID", "value": "{{.Env}}/db/orders/ops" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/{{.Env}}-orders-ops",
+          "awslogs-region": "{{.Region}}",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ],
+  "tags": [{ "key": "cell:security-group", "value": "{{.Env}}-orders" }]
+}

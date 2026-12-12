@@ -1,0 +1,4 @@
+/.github/workflows/ @ihtkas
+/infra/ @ihtkas
+/deploy/ @ihtkas
+/cmd/*/ops* @ihtkas
