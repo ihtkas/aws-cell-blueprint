@@ -35,6 +35,10 @@ jobs:
   deploy:
     runs-on: ubuntu-24.04
     environment: ${{ inputs.environment == 'prod' && 'production' || 'staging' }}
+    # One deploy per image and environment at a time, so two migrate tasks never race.
+    concurrency:
+      group: deploy-${{ inputs.environment }}-${{ inputs.image }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
