@@ -32,38 +32,39 @@ Phase 0; **later** = not needed for Phase 0.
 
 | Area | Service or tool | Used for | Doc | Status |
 |---|---|---|---|---|
-| Accounts | AWS Organizations | Three accounts, SCPs, centralized root access | Base | design |
+| Accounts | AWS Organizations | Three accounts, centralized root access | Base | design |
 | Accounts | IAM Identity Center | People signing in to AWS | Base | detail: permission sets |
-| Accounts | IAM | Task and execution roles, GitHub OIDC provider, CI roles | CI/CD | design |
+| Accounts | IAM | Task, execution and Scheduler roles; GitHub OIDC provider and CI roles | Base, CI/CD | design |
 | Network | VPC, subnets, internet gateway, route tables | Public subnets for the ALB and NAT, private subnets for tasks and the database | Base | detail: subnet layout and CIDRs |
 | Network | NAT gateway, Elastic IP | Outbound calls with a stable address | Base | design |
 | Network | S3 gateway endpoint | Image layers and S3 without NAT | Base | design |
 | Network | Security groups | Traffic rules | Base | design |
 | Traffic in | Cloudflare (DNS, proxy) | Public DNS zone and proxy in front of the ALB | Base | design |
-| Traffic in | Application Load Balancer | HTTPS from Cloudflare to the API service | Base | detail: listener, target group, health check |
+| Traffic in | Application Load Balancer | HTTPS from Cloudflare to the API service | Base | detail: health check path |
 | Traffic in | ACM certificate | TLS on the ALB listener, one per account, validated by a DNS-only record in Cloudflare | Base | design |
-| Compute | ECR | Image store per account; ECS pulls the image from it | CI/CD | design |
-| Compute | ECS on Fargate | `api` and `worker` services, one-off `ops` tasks, on ARM64 | Base, CI/CD | detail: sizes |
+| Compute | ECR | One repository per account; ECS pulls from its own account. Prod holds only `main` images | CI/CD | design |
+| Compute | ECS on Fargate | One cluster per account: `api` and `worker` services, one-off `ops`, `migrate` and `db-bootstrap` tasks, on ARM64 | Base, CI/CD | detail: sizes |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
 | Data | RDS for PostgreSQL | App database on a Graviton instance class, TLS required | Base | detail: instance, storage, backup retention |
-| Data | Secrets Manager | Database users, LLM API key, partner ERP credentials | Base, CI/CD | detail: only the ops job secret is named |
+| Data | Secrets Manager | Database users, LLM API key, partner ERP credentials | Base, CI/CD | design; detail: who loads the LLM and ERP values |
 | Data | KMS | Encryption for RDS, secrets, logs, state | Base | design: customer-managed key for RDS, AWS-managed keys elsewhere |
-| Data | S3 | Terraform state, organization trail | Base | design |
-| Operations | CloudWatch Logs | Task logs, ops audit log group, 180 days | Base, CI/CD | design |
+| Data | S3 | Terraform state | Base | design |
+| Operations | CloudWatch Logs | Task logs and Postgres logs, 180 days | Base, CI/CD | design |
 | Operations | CloudWatch alarms, SNS | Alerts to email now, Slack later | Base | detail: which alarms |
 | Operations | Amazon Q Developer in chat applications | Delivers SNS alerts to Slack | Base | later |
 | Operations | SQS standard queue with a DLQ | Work for the `worker` service | Base | design |
 | Operations | AWS Budgets | Alert on unexpected spend | — | missing |
 | Jobs | EventBridge Scheduler | Recurring ops jobs | CI/CD | design |
 | Security | Route 53 Resolver DNS Firewall | Egress allow-list | Security | enhancement |
-| Security | CloudTrail (organization trail) | Audit trail, kept in the management account | Security | enhancement |
+| Security | Service control policies | Region lock; protect the trail and GuardDuty | Security | enhancement |
+| Security | CloudTrail (organization trail) | 180-day record of every API call, kept in the management account. Until then, CloudTrail event history keeps 90 days | Security | enhancement |
 | Security | AWS Config | Configuration history for auditors | Security | later |
 | Security | GuardDuty | Threat detection, on in each account | Security | enhancement; detail: who reads the findings |
 | Security | Security Hub | Findings across accounts | Security | later |
 | Security | AWS Backup | Locked backup vault in prod | Security | enhancement (0B) |
 | Security | AWS Network Firewall | Egress by IP and TLS name | Security | later |
 | Delivery | GitHub Team, Actions on GitHub-hosted runners, Dependabot | Code, review, pipelines | CI/CD | design |
-| Delivery | Terraform 1.17.3 (`mise.toml`), AWS provider 6.x, Cloudflare provider | Infrastructure | CI/CD | design |
+| Delivery | Terraform 1.17.3 (`mise.toml`), AWS and Cloudflare providers | Infrastructure | CI/CD | detail: exact provider versions, pinned in each root and its lock file |
 | Delivery | Go, Docker Buildx, GitHub-hosted ARM64 runners | Services, ops jobs, tests; native ARM64 image build | CI/CD | detail: Go version pin |
 | External | LLM API, partner ERPs | Outbound calls | Security (allow-list) | design |
 
@@ -72,7 +73,7 @@ Phase 0; **later** = not needed for Phase 0.
 | # | Requirement | Recommendation | Phase |
 |---|---|---|---|
 | R1 | Apps in private subnets can reach the internet | One NAT gateway per cell now; regional NAT across both zones from Phase 0B | 0, 0B |
-| R3 | Multi-account, region-locked, audit-ready AWS baseline | AWS Organizations, Identity Center and SCPs, all in Terraform; no Control Tower | 0 |
+| R3 | Multi-account AWS baseline | AWS Organizations and Identity Center, in Terraform apart from one console step; no Control Tower | 0 |
 | R10 | Member accounts have no usable root credentials | Organizations centralized root access | 0 |
 | R11 | Terraform state is protected and auditable | Versioned, encrypted S3 state per account, written only by CI or SSO roles | 0 |
 
@@ -80,12 +81,13 @@ Phase 0; **later** = not needed for Phase 0.
 
 Three accounts from AWS Organizations, written in Terraform:
 
-- **Management:** Organizations, SCPs, Identity Center, billing and the
-  organization trail. It runs no workloads.
+- **Management:** Organizations, Identity Center and billing. It runs no
+  workloads.
 - **Staging** and **prod:** one copy of the cell each.
 
-IAM Identity Center signs people in. The SCPs and the trail's protection are
-in [Security](security.md#account-guardrails).
+IAM Identity Center signs people in. The region lock, the organization trail
+and their protection are enhancements in
+[Security](security.md#account-guardrails).
 
 `terraform plan` is the drift check.
 
@@ -111,9 +113,17 @@ One zonal NAT gateway per cell for Phase 0. A month is 730 hours.
 | S3 gateway endpoint | Free | Now; ECR image layers also come from S3 | None |
 
 - **Phase 0:** one zonal NAT gateway with its own Elastic IP, which gives
-  partners a stable address. Add the free S3 endpoint. Task security groups
-  allow outbound TCP 443 to the internet, and TCP 5432 only to the database's
-  security group.
+  partners a stable address. Add the free S3 endpoint.
+- **Subnets:** public and private subnets in two Availability Zones from the
+  start. An ALB and an RDS subnet group each need two zones, even while the
+  database runs in one.
+- **Security groups:**
+  - ALB: inbound 443 from Cloudflare (below); outbound only to the `api`
+    tasks' container port.
+  - `api` tasks: inbound on the container port only from the ALB's group.
+  - All tasks: outbound TCP 443 to the internet, and TCP 5432 only to the
+    database's group.
+  - Database: inbound 5432 only from the task groups.
 - **Phase 0B:** switch to a regional NAT gateway in both zones when the database
   standby goes on, so one zone can fail without cutting LLM and ERP calls.
 - **Later:** add interface endpoints when CloudWatch shows NAT data past the
@@ -128,12 +138,26 @@ traffic only from a managed prefix list holding Cloudflare's published ranges.
 That alone still lets any Cloudflare customer reach the ALB. Locking it to our
 zone is in [Security](security.md#r9-load-balancer-only-through-cloudflare).
 
+The target group uses `target_type = ip`, which Fargate's `awsvpc` networking
+requires.
+
 ## DNS and TLS
 
 The public zone stays on Cloudflare. Its registrar requires Cloudflare's
 nameservers, and its proxy, which the origin lock relies on, needs
 Cloudflare to host the zone on any plan below Business. Terraform manages the
 records with the Cloudflare provider.
+
+Staging and prod share the zone, so ownership is split to stop two stacks
+fighting over it:
+
+- A small `cloudflare-zone` Terraform root owns the zone-wide settings below.
+- Each account's root owns only its own records: the proxied CNAME from its
+  hostname to its ALB, and its ACM validation record.
+- One Cloudflare API token, scoped to this zone only, with DNS Edit and Zone
+  Settings Edit. It lives in the team password manager, outside AWS, and
+  reaches Terraform as `CLOUDFLARE_API_TOKEN`. In Phase 1, when Terraform
+  applies from CI, it becomes a secret on the infra GitHub environment.
 
 TLS runs on two connections, each with its own certificate:
 
@@ -189,11 +213,51 @@ hosted ARM64 runners.
   `ssl_min_protocol_version = TLSv1.2`, so the database refuses unencrypted
   connections. Postgres 15 and later default to `force_ssl` on; we set it
   anyway so the plan shows it.
-- **Network:** a subnet group in the private subnets, and a security group
-  that allows 5432 only from the tasks.
-- **Master user:** RDS keeps its password in Secrets Manager. The app and jobs
-  never use it.
-- **Logging:** the parameter group turns on connection logging.
+- **Network:** a subnet group in the private subnets of both zones, and the
+  security group above.
+- **Logging:** the parameter group turns on connection logging, and the
+  instance exports its `postgresql` log to CloudWatch, kept 180 days. RDS
+  itself keeps logs only a few days.
+- **Safety:** deletion protection on, and a final snapshot on delete.
+- **Users,** each with its own secret in Secrets Manager:
+
+| User | Used by | Rights |
+|---|---|---|
+| Master | `db-bootstrap` task only | Managed by RDS, which rotates its secret every 7 days by default |
+| Migration | `migrate` task | Owns the schema and its tables |
+| App | `api` and `worker` | Reads and writes the tables; can't change the schema |
+| Ops | Ops jobs | What the jobs need, granted per job |
+
+Terraform creates the three secrets with no value, so no password lands in
+Terraform state. The `db-bootstrap` task creates the migration, app and ops
+users and their grants, and writes each generated password into its secret. It runs once, as an ops job, before the first migration: the database
+is in private subnets, so nothing outside the VPC can reach it.
+
+## Task roles and logs
+
+Every task family has a task role (what the code may call) and an execution
+role (what ECS needs to start it). Terraform creates them and a log group per
+family, kept 180 days.
+
+| Family | Task role | Execution role |
+|---|---|---|
+| `api` | `sqs:SendMessage` on the queue | Pull from this account's ECR repository; write to its own log group; read its own secrets: app database user, LLM key |
+| `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue | Same, with the worker's secrets: app database user, ERP credentials |
+| `migrate` | None | Same, with the migration user's secret |
+| `db-bootstrap` | `secretsmanager:PutSecretValue` on the migration, app and ops secrets | Same, with the master secret |
+| Ops jobs | None by default; added per job | Same, with the ops user's secret |
+
+Secrets use the AWS-managed key, so the execution roles need no KMS rights.
+EventBridge Scheduler gets its own role: `ecs:RunTask` on the ops families,
+and `iam:PassRole` on their roles.
+
+Terraform creates the cluster, the services and these roles. It doesn't own
+the task definitions after the first one: CI registers every new revision from
+templates in the repo (see [CI/CD](ci-cd.md#r4-to-r6-deploys-from-github-hosted-runners)).
+So each `aws_ecs_service` has `lifecycle { ignore_changes = [task_definition,
+desired_count] }`, and Terraform creates it with a placeholder revision and a
+desired count of 0. Without this, the next apply would roll a service back to
+the image Terraform last saw.
 
 ## Worker queue
 
@@ -224,18 +288,43 @@ the Slack workspace in the AWS console once.
 A versioned, KMS-encrypted S3 state bucket per account, with S3 native locking.
 Only the Terraform roles and break-glass SSO can write to it.
 
+## First deploy order
+
+From an empty AWS organization:
+
+1. In the management account, signed in as root with MFA: create the
+   organization and the staging and prod accounts with Terraform, and turn on
+   centralized root access. Organizations creates
+   `OrganizationAccountAccessRole` in each member account; use it for the
+   first applies there.
+2. In the console: turn on the organization instance of IAM Identity Center
+   in `ap-southeast-1`. AWS has no API for this step. Then create permission
+   sets and assignments in Terraform, and use SSO from here on.
+3. Delete `OrganizationAccountAccessRole` from each member account once the
+   SSO admin permission set works. It is a standing admin path otherwise.
+4. Create each account's state bucket with a small bootstrap root, then move
+   that root's state into the bucket.
+5. Apply each account's cell: network, ALB, ACM, ECR, ECS cluster and
+   services at zero tasks, roles, queue, database, alarms. Then apply the
+   `cloudflare-zone` root.
+6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`
+   and `prod-ops` environments with their branch policies; each role's ARN as
+   an environment variable, from the apply's outputs; the `main` ruleset and
+   CODEOWNERS; the org's immutable subject claims; run log retention.
+7. Merge to `main`. The deploy registers the task definitions, then stops at
+   the migration step, because no database users exist yet.
+8. Run the `db-bootstrap` ops job in each environment, then re-run the deploy.
+
 ## Missing pieces
 
-1. **ALB details.** One target group for `api` and its health check path.
+1. **Health check.** The `api` health check path.
 2. **Alarms.** Which ones: for example 5xx rate, unhealthy targets, failed
    tasks, database CPU and storage, and DLQ depth.
-3. **App secrets.** The app's database user, the migration user, the LLM API
-   key and partner ERP credentials, each in Secrets Manager.
-4. **State bootstrap.** The state bucket has to exist before the first
-   Terraform apply in each account. One small bootstrap step creates it.
-5. **People's access.** Identity Center permission sets (for example
+3. **App secret values.** Who loads the LLM API key and partner ERP
+   credentials into Secrets Manager, and how they are changed.
+4. **People's access.** Identity Center permission sets (for example
    read-only and a break-glass admin) and who holds each.
-6. **Database sizing.** Instance class, storage and backup retention.
+5. **Database sizing.** Instance class, storage and backup retention.
 
 
 ## Sources

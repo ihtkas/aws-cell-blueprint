@@ -11,7 +11,7 @@ How code and one-off jobs reach the cell, and how that automation is tested.
 |---|---|---|---|
 | R4 | CI reaches AWS without stored keys | GitHub OIDC to IAM roles scoped to repo + environment | 0 |
 | R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with prod environments locked to main (GitHub Team) | 0 |
-| R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan on push, deploy by digest, ECS rollback on failure; prod runs only images built from main | 0 |
+| R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan before deploy, deploy by digest, ECS rollback on failure; only `main` can write to the prod repository | 0 |
 | R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a reviewed workflow that someone runs by hand | 0 |
 | R8 | Recurring jobs | EventBridge Scheduler to the same ops task definition | 0 or later |
 
@@ -54,9 +54,10 @@ How the lock works:
 
 | Role | Account | Trusted environment | Allowed actions |
 |---|---|---|---|
-| `gha-build-push` | Staging | staging (any branch) | `ecr:GetAuthorizationToken`; push actions on the app repository only |
-| `gha-deploy-staging` | Staging | staging (any branch) | `ecs:RegisterTaskDefinition`, `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `iam:PassRole` on the task and execution roles with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
-| `gha-deploy-prod` | Prod | production (main only) | Pull from the staging repository, push to the prod repository, then the same ECS and PassRole rights as staging, scoped to prod |
+| `gha-build-push` | Staging | staging (any branch), production (main only) | `ecr:GetAuthorizationToken`; push actions, `DescribeImages` and `DescribeImageScanFindings` on the staging repository only |
+| `gha-push-prod` | Prod | production (main only) | The same, on the prod repository only |
+| `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImages` and `DescribeImageScanFindings`; `ecs:RegisterTaskDefinition` and `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
+| `gha-deploy-prod` | Prod | production (main only) | The same as staging, scoped to prod |
 | `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
 | `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
 | `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
@@ -68,24 +69,46 @@ and keep the `production` environment locked to `main`.
 One image runs in both environments. The task definition sets `APP_ENV` to
 `staging` or `prod`, and the app picks its config from it, so nothing
 environment-specific is built into the image. Staging may run an image built
-from any branch; prod runs only images built from `main`. A prod deploy
-doesn't wait for a staging deploy.
+from any branch. Prod runs only images built from `main`, because only a
+`main` job can push to the prod repository. A prod deploy doesn't wait for a
+staging deploy.
+
+Terraform creates the services, but CI owns the task definitions: it
+registers each revision from templates in the repo, for example
+`deploy/taskdefs/api.json`, filling in the image digest and `APP_ENV`. Each
+service's desired count sits in a deploy file beside them, so it is reviewed
+like code and set by the same `UpdateService` call.
 
 Pipeline:
 
 1. Pull request: build and test with no AWS access.
-2. Build and push: build once for ARM64 on a GitHub-hosted ARM64 runner and
-   push `sha-<commit>` to the staging ECR repository, from any branch. Tags
-   are immutable, images are scanned on push, and the job fails on critical
-   findings.
-3. Deploy staging: any pushed image, by digest. ECS waits for a stable
-   service, and the deployment circuit breaker is set to roll back.
-4. Deploy prod, from `main` only: the job first fails unless its commit is the
-   current `main` HEAD. Otherwise "Re-run jobs" on an old run would put an
-   older image back on prod with no review. It then copies that commit's
-   digest into the prod ECR repository and updates the service by digest.
-   Prod pulls only from its own account, so the cell stays self-contained. A
-   rollback is a revert PR.
+2. Build and push, once for ARM64 on a GitHub-hosted ARM64 runner, tagged
+   `sha-<commit>`:
+   - A branch build runs in `staging` and pushes to the staging repository.
+   - A `main` build runs in `production` and pushes the same image to both
+     the staging and prod repositories, using `gha-build-push` and
+     `gha-push-prod`.
+   - Tags are immutable. A branch run could take a tag before `main` builds
+     that commit; `main`'s push to staging then fails loudly, and prod is
+     unaffected.
+3. Scan: the job waits for the ECR scan to finish (`aws ecr wait
+   image-scan-complete`) and fails on critical findings. A scan on push runs
+   after the push, so each deploy job checks the findings for its digest
+   again before deploying.
+4. Deploy, to staging (any pushed image) or to prod (`main` only). The prod
+   job first fails unless its commit is the current `main` HEAD; otherwise
+   "Re-run jobs" on an old run would put an older image back on prod with no
+   review. Each deploy then:
+   1. registers new revisions of every family (`api`, `worker`, `migrate`,
+      `db-bootstrap` and the ops jobs) with the image digest,
+   2. runs the `migrate` task and fails unless it exits 0,
+   3. updates both services, with the deployment circuit breaker set to roll
+      back,
+   4. polls each service's new deployment until its `rolloutState` is
+      `COMPLETED`, and fails on `FAILED`. The `services-stable` waiter isn't
+      enough: after a rollback the service is stable again on the old
+      revision, so the waiter would pass. It also gives up after 10 minutes.
+5. A rollback is a revert PR.
 
 Workflow hygiene, all Phase 0:
 
@@ -95,9 +118,12 @@ Workflow hygiene, all Phase 0:
 - CODEOWNERS on `.github/workflows/`, `infra/` and `ops/`. A main-branch ruleset
   requires one approval and approval of the latest push, with no bypass.
 - No `pull_request_target` workflows.
-- Keep the 180-day audit record in AWS, not only in GitHub. CloudTrail shows each
-  role assumption and API call, and ECS task logs land in CloudWatch. Set
-  GitHub's run log retention to the repo maximum as a convenience.
+- Keep the audit record in AWS, not only in GitHub. Task logs and Postgres
+  logs stay 180 days in CloudWatch. CloudTrail shows each role assumption and
+  API call, but its event history keeps 90 days; 180 days needs the
+  organization trail, an enhancement in
+  [Security](security.md#account-guardrails). Set GitHub's run log retention
+  to the repo maximum as a convenience.
 
 ### Prod approval on GitHub Team
 
@@ -185,15 +211,16 @@ Each run leaves this audit trail:
 
 - the PR and approval for the job and its workflow,
 - the workflow run, with who ran it and the inputs,
-- CloudTrail's `RunTask` event with its tags,
+- CloudTrail's `RunTask` event with its tags, for 90 days until the
+  organization trail is on,
 - the task's logs in CloudWatch,
-- Postgres connection logs.
+- Postgres connection logs, exported to CloudWatch.
 
 Recurring jobs use EventBridge Scheduler targeting the same ops task definition.
 Use Step Functions only when a job has several steps with retries or fan-out.
 Avoid GitHub cron for prod jobs: its timing isn't guaranteed, and it gives CI
-standing prod access. Schema migrations can use the same one-off task pattern as
-a deploy step before the service update.
+standing prod access. Schema migrations run as a one-off task in every
+deploy, before the service update.
 
 ## Testing the automation
 
@@ -205,7 +232,7 @@ intend, not that AWS works.
 |---|---|---|
 | AWS Emulator, local, no AWS account | Terraform apply, re-plan with no changes, settings read back, drift caught, destroy. ECS `run-task` with a real container, exit code and logs | IAM decisions, cross-account or cross-region steps |
 | Go tests on `terraform show -json` | Policy content: exact OIDC `sub`, PassRole scope, retention values | Behavior at run time |
-| AWS sandbox account | SCPs, cross-account copies, deploy rollback, DNS Firewall blocking, hardening at run time | — |
+| AWS sandbox account | SCPs, deploy rollback, DNS Firewall blocking, hardening at run time | — |
 
 ### AWS Emulator results
 

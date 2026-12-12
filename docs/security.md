@@ -18,7 +18,7 @@ ones that could change something already built, come first.
 | 2 | Account guardrails | Region-deny and protect-trail SCPs; organization trail; GuardDuty | Before partner data arrives |
 | 3 | R9: load balancer only through Cloudflare | Authenticated origin pulls with our own certificate, checked by ALB mTLS | Closes a direct path to the app |
 | 4 | R2: egress allow-list, VPC flow logs | Route 53 DNS Firewall allow-list; flow logs in prod | Limits where a compromised task can send data |
-| 5 | Database credentials | Automatic password rotation in Secrets Manager | Before the first prod ops job |
+| 5 | Database credentials | Automatic rotation of the migration, app and ops passwords, with alternating users | Before the first prod ops job |
 | 6 | R12: backups out of the blast radius | AWS Backup vault lock in compliance mode | When the database standby goes on (Phase 0B) |
 
 ## R2: egress allow-list
@@ -37,7 +37,10 @@ address. Only Network Firewall enforces by IP and TLS name.
   of exact names: the LLM API, partner ERPs, and the
   regional AWS endpoints the tasks use. Those are ECR API, ECR Docker under
   our own account ID, the ECR image-layer bucket, CloudWatch Logs, Secrets
-  Manager, STS, KMS and SQS. No `*.amazonaws.com` wildcard: it would also resolve
+  Manager, STS, KMS and SQS, and the database's own endpoint name, which
+  Terraform knows after it creates the instance. Without that name the tasks
+  can't find the database. If GuardDuty Runtime Monitoring is turned on, its
+  names go on the list too. No `*.amazonaws.com` wildcard: it would also resolve
   any S3 bucket or API Gateway URL, including an attacker's. Flow logs (below)
   back it up.
 - **CNAMEs:** the allow rule sets `TRUST_REDIRECTION_DOMAIN`. By default DNS
@@ -71,13 +74,18 @@ hostnames.
 SCPs on the organization from the [base setup](base-setup.md#r3-aws-accounts),
 written in Terraform:
 
-- Deny every region except `ap-southeast-1`, leaving out global services such
-  as IAM, Organizations and STS.
+- Deny every region except `ap-southeast-1`. Start from AWS's example policy,
+  whose exempt list covers global services such as IAM, Organizations, STS,
+  billing, Budgets, Support, Health and CloudFront; a short list breaks them.
+  SCPs don't apply to the management account, so its resources, Identity
+  Center included, stay in `ap-southeast-1` by convention.
 - Deny leaving the organization.
 - Deny stopping, deleting or changing the organization CloudTrail.
 - Deny turning off GuardDuty.
 
-The org trail writes to a bucket in the management account, which runs
+The org trail is what keeps a 180-day record of every API call; without it,
+CloudTrail event history keeps 90 days. It writes to a bucket in the
+management account, which runs
 nothing else, so a compromised prod role can't reach it. The bucket is
 versioned, and its policy lets only CloudTrail write and nobody delete.
 GuardDuty is on in each account, and each account keeps its own findings.
@@ -96,7 +104,11 @@ drops the public listener.
 
 ## Database credentials
 
-Rotate the database passwords in Secrets Manager automatically.
+RDS already rotates the master secret every 7 days. The migration, app and
+ops passwords rotate with Secrets Manager's alternating-users strategy: it
+keeps two database users per role and changes the one not in use. ECS reads a
+secret only when a task starts, so a running task keeps working until its next
+deploy. A single-user rotation would break running tasks.
 
 ## R12: backups out of the blast radius
 
