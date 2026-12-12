@@ -30,9 +30,8 @@ func TestRenderTaskDef(t *testing.T) {
 		t.Errorf("rendered %+v", in)
 	}
 
-	data.Vars = map[string]string{}
-	if _, err := renderTaskDef(tmpl, data); err == nil {
-		t.Error("missing var: want error")
+	if _, err := renderTaskDef(tmpl+`{"family":"x"}`, data); err == nil {
+		t.Error("trailing JSON: want error")
 	}
 }
 

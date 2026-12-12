@@ -121,7 +121,7 @@ func tagValue(tags []ecstypes.Tag, key string) string {
 }
 
 // runTask runs td once in the private subnets, waits for it to stop, prints
-// its logs, and fails unless the app container exited 0.
+// where its logs are, and fails unless the app container exited 0.
 func runTask(ctx context.Context, c *clients, cluster string, td *ecstypes.TaskDefinition, tags []ecstypes.Tag, command []string, gh githubRun) error {
 	sgName := tagValue(tags, "cell:security-group")
 	digest := tagValue(tags, "cell:image-digest")
