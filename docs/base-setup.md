@@ -15,10 +15,16 @@ The cell:
 - Services on ECS Fargate, infrastructure in Terraform.
 - CI/CD on GitHub Actions with short-lived AWS roles.
 - Three accounts: management, staging, prod.
+- Many services, each owning its own databases and queues; see
+  [Services and modules](services.md).
 - Postgres on RDS.
 - Cloudflare in front of the load balancer.
 - Outbound traffic limited, by design, to LLM API calls and pulls from partner
   ERP systems.
+
+This doc uses one public service, `api`, and one `worker` as the example.
+The same settings apply to every service, database and queue the modules
+create.
 
 Phases: **0** is now. **0B** starts when the database standby goes on. **1** is
 later. Staging and prod each get their own copy of the cell in their account.
@@ -42,17 +48,18 @@ Phase 0; **later** = not needed for Phase 0.
 | Traffic in | Cloudflare (DNS, proxy) | Public DNS zone and proxy in front of the ALB | Base | design |
 | Traffic in | Application Load Balancer | HTTPS from Cloudflare to the API service | Base | detail: health check path |
 | Traffic in | ACM certificate | TLS on the ALB listener, one per account, validated by a DNS-only record in Cloudflare | Base | design |
-| Compute | ECR | One repository per account; ECS pulls from its own account. Prod holds only `main` images | CI/CD | design |
-| Compute | ECS on Fargate | One cluster per account: `api` and `worker` services, one-off `ops`, `migrate` and `db-bootstrap` tasks, on ARM64 | Base, CI/CD | detail: sizes |
+| Compute | ECR | One repository per service per account; ECS pulls from its own account. Prod holds only `main` images | CI/CD | design |
+| Compute | ECS on Fargate | One cluster per account: one service per app service, plus one-off `ops`, `migrate` and `db-bootstrap` tasks, on ARM64 | Base, CI/CD | detail: sizes |
+| Traffic between services | One internal ALB, Route 53 private hosted zone | HTTPS calls between services; callers checked by each service | Services | design |
 | Compute | Application Auto Scaling | Scaling the services | — | later |
-| Data | RDS for PostgreSQL | App database on a Graviton instance class, TLS required | Base | detail: instance, storage, backup retention |
+| Data | RDS for PostgreSQL | One instance per data owner, on a Graviton class, TLS required | Base, Services | detail: instance, storage, backup retention |
 | Data | Secrets Manager | Database users, LLM API key, partner ERP credentials | Base, CI/CD | design; detail: who loads the LLM and ERP values |
 | Data | KMS | Encryption for RDS, secrets, logs, state | Base | design: customer-managed key for RDS, AWS-managed keys elsewhere |
 | Data | S3 | Terraform state | Base | design |
 | Operations | CloudWatch Logs | Task logs and Postgres logs, 180 days | Base, CI/CD | design |
 | Operations | CloudWatch alarms, SNS | Alerts to email now, Slack later | Base | detail: which alarms |
 | Operations | Amazon Q Developer in chat applications | Delivers SNS alerts to Slack | Base | later |
-| Operations | SQS standard queue with a DLQ | Work for the `worker` service | Base | design |
+| Operations | SQS standard queues, each with a DLQ | One queue per consumer service | Base, Services | design |
 | Operations | AWS Budgets | Alert on unexpected spend | — | missing |
 | Jobs | EventBridge Scheduler | Recurring ops jobs | CI/CD | design |
 | Security | Route 53 Resolver DNS Firewall | Egress allow-list | Security | enhancement |

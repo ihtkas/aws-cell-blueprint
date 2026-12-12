@@ -66,7 +66,9 @@ PassRole is the sensitive right. A role that can register task definitions can
 run any image with the task role's permissions. Scope PassRole to named roles
 and keep the `production` environment locked to `main`.
 
-One image runs in both environments. The task definition sets `APP_ENV` to
+Each service has its own repository and image, and the workflows below take
+a service name; see [Services and modules](services.md#images-and-deploys).
+One image per service runs in both environments. The task definition sets `APP_ENV` to
 `staging` or `prod`, and the app picks its config from it, so nothing
 environment-specific is built into the image. Staging may run an image built
 from any branch. Prod runs only images built from `main`, because only a
@@ -110,8 +112,9 @@ Steps:
 4. Deploy, to staging (any image in the staging repository) or to prod (any
    image in the prod repository, so `main` builds only; the workflow must run
    from `main`). Each deploy:
-   1. registers new revisions of every family (`api`, `worker`, `migrate`,
-      `db-bootstrap` and the ops jobs) with the image digest,
+   1. registers new revisions of the service's families (the service, its
+      ops jobs, and `migrate` and `db-bootstrap` if it owns a database) with
+      the image digest,
    2. runs the `migrate` task and fails unless it exits 0,
    3. updates both services, with the deployment circuit breaker set to roll
       back,

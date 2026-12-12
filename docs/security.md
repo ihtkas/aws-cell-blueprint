@@ -37,9 +37,10 @@ address. Only Network Firewall enforces by IP and TLS name.
   of exact names: the LLM API, partner ERPs, and the
   regional AWS endpoints the tasks use. Those are ECR API, ECR Docker under
   our own account ID, the ECR image-layer bucket, CloudWatch Logs, Secrets
-  Manager, STS, KMS and SQS, and the database's own endpoint name, which
-  Terraform knows after it creates the instance. Without that name the tasks
-  can't find the database. If GuardDuty Runtime Monitoring is turned on, its
+  Manager, STS, KMS and SQS; each database's endpoint name, which Terraform
+  knows after it creates the instance; and each internal service name, such
+  as `orders.internal.example.com`. Without these the tasks can't find the
+  databases or each other. If GuardDuty Runtime Monitoring is turned on, its
   names go on the list too. No `*.amazonaws.com` wildcard: it would also resolve
   any S3 bucket or API Gateway URL, including an attacker's. Flow logs (below)
   back it up.

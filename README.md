@@ -19,6 +19,9 @@ carry over to other setups.
 
 - [Base setup](docs/base-setup.md): accounts, network, load balancer and
   state; the full list of services, and the pieces still missing.
+- [Services and modules](docs/services.md): many services with a strict
+  split, built from reusable Terraform modules; databases, queues and calls
+  between services.
 - [CI/CD](docs/ci-cd.md): OIDC roles, the deploy pipeline, the prod approval
   on GitHub Team, one-off jobs, and how the automation is tested.
 - [Security](docs/security.md): egress allow-list, guardrails, origin lock,
