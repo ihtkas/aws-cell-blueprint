@@ -12,9 +12,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
@@ -39,15 +39,10 @@ type ec2API interface {
 	DescribeSecurityGroups(context.Context, *ec2.DescribeSecurityGroupsInput, ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupsOutput, error)
 }
 
-type logsAPI interface {
-	GetLogEvents(context.Context, *cloudwatchlogs.GetLogEventsInput, ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error)
-}
-
 type clients struct {
 	ecr     ecrAPI
 	ecs     ecsAPI
 	ec2     ec2API
-	logs    logsAPI
 	account string
 	region  string
 }
@@ -69,7 +64,6 @@ func newClients(ctx context.Context) (*clients, error) {
 		ecr:     ecr.NewFromConfig(cfg),
 		ecs:     ecs.NewFromConfig(cfg),
 		ec2:     ec2.NewFromConfig(cfg),
-		logs:    cloudwatchlogs.NewFromConfig(cfg),
 		account: aws.ToString(id.Account),
 		region:  region,
 	}, nil
@@ -150,6 +144,10 @@ func scanCheckCmd(ctx context.Context, args []string) error {
 		var done bool
 		var err error
 		digest, done, err = checkScan(ctx, c.ecr, repo, *tag)
+		// Right after a push, ECR may not have started the scan yet.
+		if _, notStarted := errors.AsType[*ecrtypes.ScanNotFoundException](err); notStarted {
+			return false, nil
+		}
 		return done, err
 	})
 	if err != nil {

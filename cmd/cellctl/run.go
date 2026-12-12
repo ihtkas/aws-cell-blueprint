@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
@@ -199,30 +198,11 @@ func runTask(ctx context.Context, c *clients, cluster string, td *ecstypes.TaskD
 	}
 	ran, exitErr := taskOutcome(task)
 	if ran {
+		// Logs stay in CloudWatch: workflow logs in a public repo are public.
 		taskID := taskArn[strings.LastIndex(taskArn, "/")+1:]
-		if err := printLogs(ctx, c.logs, "/ecs/"+aws.ToString(td.Family), "app/"+container+"/"+taskID); err != nil {
-			return errors.Join(exitErr, fmt.Errorf("logs: %w", err))
-		}
+		fmt.Printf("logs: group /ecs/%s, stream app/%s/%s\n", aws.ToString(td.Family), container, taskID)
 	}
 	return exitErr
-}
-
-func printLogs(ctx context.Context, c logsAPI, group, stream string) error {
-	in := &cloudwatchlogs.GetLogEventsInput{LogGroupName: &group, LogStreamName: &stream, StartFromHead: aws.Bool(true)}
-	for {
-		out, err := c.GetLogEvents(ctx, in)
-		if err != nil {
-			return err
-		}
-		for _, e := range out.Events {
-			fmt.Println(aws.ToString(e.Message))
-		}
-		// The forward token stays the same once the end of the stream is reached.
-		if in.NextToken != nil && aws.ToString(out.NextForwardToken) == *in.NextToken {
-			return nil
-		}
-		in.NextToken = out.NextForwardToken
-	}
 }
 
 func opsRunCmd(ctx context.Context, args []string) error {
