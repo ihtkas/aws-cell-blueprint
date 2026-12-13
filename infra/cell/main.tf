@@ -26,18 +26,25 @@ provider "aws" {
 
   default_tags {
     tags = {
-      project = "aws-cell-blueprint"
-      env     = "staging"
+      "cell:project" = "aws-cell-blueprint"
+      "cell:root"    = "cell"
+      "cell:env"     = var.env
     }
   }
 }
 
+locals {
+  catalog  = "${path.module}/../../services"
+  services = { for f in fileset(local.catalog, "*/service.json") : dirname(f) => jsondecode(file("${local.catalog}/${f}")) }
+  shared   = jsondecode(file("${local.catalog}/shared.json"))
+}
+
 module "cell" {
-  source = "../../modules/cell"
-  env    = "staging"
+  source = "../modules/cell"
+  env    = var.env
 
   account_id         = var.account_id
-  vpc_cidr           = "10.10.0.0/16"
+  vpc_cidr           = var.vpc_cidr
   public_hostname    = var.public_hostname
   internal_domain    = var.internal_domain
   cloudflare_zone_id = var.cloudflare_zone_id
@@ -47,17 +54,14 @@ module "cell" {
   github_repo        = var.github_repo
   github_repo_id     = var.github_repo_id
 
+  # desired_count is left out: cellctl sets it at deploy.
   services = {
-    orders = {
-      cpu          = 256, memory = 512, port = 8080, priority = 10,
-      public_paths = ["/orders", "/orders/*"], callers = ["billing"],
-      db_instance  = "main"
-    }
-    billing = { cpu = 256, memory = 512, port = 8080, db_instance = "main" }
+    for name, s in local.services : name => merge(
+      { for k, v in s : k => v if k != "envs" },
+      { cpu = s.envs[var.env].cpu, memory = s.envs[var.env].memory },
+    )
   }
-  db_instances = { main = { instance_class = "db.t4g.micro", allocated_storage = 20 } }
-  queues = {
-    billing-events = { consumer = "billing", producers = ["orders"], visibility_timeout = 60 }
-  }
-  ecr_keep_images = 50
+  db_instances    = { for name, d in local.shared.db_instances : name => d.envs[var.env] }
+  queues          = local.shared.queues
+  ecr_keep_images = var.ecr_keep_images
 }
