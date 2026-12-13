@@ -1,5 +1,5 @@
-// Command cellctl holds the logic of the CI workflows: scan checks, deploys,
-// ops runs, catalog checks and the list of Terraform states.
+// Command cellctl holds the logic of the CI workflows: deploys, ops runs,
+// catalog checks and the list of Terraform states.
 package main
 
 import (
@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
-	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
@@ -22,7 +21,7 @@ import (
 const pollInterval = 10 * time.Second
 
 type ecrAPI interface {
-	DescribeImageScanFindings(context.Context, *ecr.DescribeImageScanFindingsInput, ...func(*ecr.Options)) (*ecr.DescribeImageScanFindingsOutput, error)
+	DescribeImages(context.Context, *ecr.DescribeImagesInput, ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error)
 }
 
 type ecsAPI interface {
@@ -78,11 +77,9 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: cellctl scan-check|deploy|ops-run|check-catalog|stacks [flags]")
+		return errors.New("usage: cellctl deploy|ops-run|check-catalog|stacks [flags]")
 	}
 	switch args[0] {
-	case "scan-check":
-		return scanCheckCmd(ctx, args[1:])
 	case "deploy":
 		return deployCmd(ctx, args[1:])
 	case "ops-run":
@@ -125,38 +122,4 @@ func poll(ctx context.Context, check func() (bool, error)) error {
 		case <-time.After(pollInterval):
 		}
 	}
-}
-
-func scanCheckCmd(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("scan-check", flag.ContinueOnError)
-	env := fs.String("env", "", "environment")
-	image := fs.String("image", "", "image name")
-	tag := fs.String("tag", "", "image tag")
-	timeout := fs.Duration("timeout", 10*time.Minute, "how long to wait for the scan")
-	if err := parseFlags(fs, args, map[string]*string{"env": env, "image": image, "tag": tag}); err != nil {
-		return err
-	}
-	c, err := newClients(ctx)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
-	repo := *env + "-" + *image
-	var digest string
-	err = poll(ctx, func() (bool, error) {
-		var done bool
-		var err error
-		digest, done, err = checkScan(ctx, c.ecr, repo, *tag)
-		// Right after a push, ECR may not have started the scan yet.
-		if _, notStarted := errors.AsType[*ecrtypes.ScanNotFoundException](err); notStarted {
-			return false, nil
-		}
-		return done, err
-	})
-	if err != nil {
-		return fmt.Errorf("scan of %s:%s: %w", repo, *tag, err)
-	}
-	fmt.Println(digest)
-	return nil
 }

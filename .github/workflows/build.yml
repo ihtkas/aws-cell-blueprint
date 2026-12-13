@@ -30,6 +30,8 @@ jobs:
       TAG: sha-${{ github.sha }}
       DEPLOY_TO: ${{ inputs.deploy_to }}
       REF: ${{ github.ref }}
+      # Dependabot doesn't track images in run steps: bump by hand.
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     steps:
       - name: prod deploys only from main
         run: |
@@ -38,9 +40,6 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.BUILD_PUSH_ROLE_ARN }}
@@ -50,14 +49,19 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
-      - name: build and push
+      - name: build, scan and push
         env:
           REPOSITORY: ${{ steps.staging-ecr.outputs.registry }}/staging-${{ inputs.image }}
-        # No provenance attestation, so the tag names one image manifest that ECR scans.
-        run: >-
-          docker buildx build --platform linux/arm64 --provenance=false
-          --build-arg TARGET="$IMAGE" --tag "$REPOSITORY:$TAG" --push .
-      - run: go run ./cmd/cellctl scan-check --env staging --image "$IMAGE" --tag "$TAG"
+        # Trivy scans before the push because ECR basic scanning can't read
+        # distroless images. No provenance attestation, so the tag names one
+        # image manifest.
+        run: |
+          docker buildx build --platform linux/arm64 --provenance=false \
+            --build-arg TARGET="$IMAGE" --tag "$REPOSITORY:$TAG" --load .
+          docker save "$REPOSITORY:$TAG" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$TRIVY_IMAGE" \
+            image --input /image.tar --severity CRITICAL --exit-code 1 --no-progress
+          docker push "$REPOSITORY:$TAG"
       - if: github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
@@ -72,8 +76,6 @@ jobs:
           SOURCE: ${{ steps.staging-ecr.outputs.registry }}/staging-${{ inputs.image }}
           TARGET: ${{ steps.prod-ecr.outputs.registry }}/prod-${{ inputs.image }}
         run: docker buildx imagetools create --tag "$TARGET:$TAG" "$SOURCE:$TAG"
-      - if: github.ref == 'refs/heads/main'
-        run: go run ./cmd/cellctl scan-check --env prod --image "$IMAGE" --tag "$TAG"
 
   deploy:
     needs: build

@@ -13,7 +13,7 @@ Dockerfile                    one image recipe; build arg TARGET picks the binar
 cmd/orders/                   mock service: HTTP API, database, sends to a queue
 cmd/billing/                  mock worker: reads the queue, calls orders
 cmd/db-bootstrap/             creates databases, users and their secrets
-cmd/cellctl/                  CI tool: scan check, deploy, ops runs
+cmd/cellctl/                  CI tool: deploy, ops runs
 internal/secrets/             merges a service's JSON secret parts
 internal/s2s/                 caller identity between services
 internal/pg/                  Postgres connection from a database user secret
@@ -393,14 +393,12 @@ naming the group its tasks run in.
 The workflows' only logic. It reads the account from STS and the region from
 `AWS_REGION`.
 
-- `cellctl scan-check --env E --image I --tag T`: waits for the scan of
-  `<E>-<I>:<T>` to finish and fails on any critical finding. Prints the
-  digest.
-- `cellctl deploy --env E --image I --tag T`: checks the scan again, renders
-  and registers every family of `I` (see Templates), runs `<I>-migrate` if
-  it has one and fails unless it exits 0, then, for a service, updates
-  service `I` to its `desired_count` and polls its new deployment until
-  `rolloutState` is `COMPLETED`, failing on `FAILED` or a timeout.
+- `cellctl deploy --env E --image I --tag T`: looks up the digest of
+  `<E>-<I>:<T>`, renders and registers every family of `I` (see Templates),
+  runs `<I>-migrate` if it has one and fails unless it exits 0, then, for a
+  service, updates service `I` to its `desired_count` and polls its new
+  deployment until `rolloutState` is `COMPLETED`, failing on `FAILED` or a
+  timeout.
 - `cellctl ops-run --env E --family F [--job J]`: runs the latest revision
   of `<E>-<F>` in the private subnets with the template's security group,
   no public IP, `startedBy` the GitHub run ID, and tags for the commit, the

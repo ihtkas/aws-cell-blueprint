@@ -24,10 +24,6 @@ resource "aws_ecr_repository" "db_bootstrap" {
   tags                 = local.tags.cluster
   name                 = "${var.env}-db-bootstrap"
   image_tag_mutability = "IMMUTABLE"
-
-  image_scanning_configuration {
-    scan_on_push = true
-  }
 }
 
 resource "aws_ecr_lifecycle_policy" "db_bootstrap" {

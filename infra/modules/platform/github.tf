@@ -77,7 +77,6 @@ data "aws_iam_policy_document" "github_push" {
       "ecr:PutImage",
       "ecr:BatchGetImage",
       "ecr:GetDownloadUrlForLayer",
-      "ecr:DescribeImageScanFindings",
     ]
     resources = ["arn:aws:ecr:${local.github_arn_prefix}:repository/${var.env}-*"]
   }
@@ -85,7 +84,7 @@ data "aws_iam_policy_document" "github_push" {
 
 data "aws_iam_policy_document" "github_deploy" {
   statement {
-    actions   = ["ecr:DescribeImageScanFindings"]
+    actions   = ["ecr:DescribeImages"]
     resources = ["arn:aws:ecr:${local.github_arn_prefix}:repository/${var.env}-*"]
   }
   statement {

@@ -15,36 +15,24 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-// checkScan returns the image digest once the scan of repo:tag is complete
-// with no critical findings. done is false while the scan is still running.
-func checkScan(ctx context.Context, c ecrAPI, repo, tag string) (digest string, done bool, err error) {
-	out, err := c.DescribeImageScanFindings(ctx, &ecr.DescribeImageScanFindingsInput{
+// imageDigest returns the digest of repo:tag. Only scanned images reach the
+// repositories: the build scans each image before it pushes it.
+func imageDigest(ctx context.Context, c ecrAPI, repo, tag string) (string, error) {
+	out, err := c.DescribeImages(ctx, &ecr.DescribeImagesInput{
 		RepositoryName: &repo,
-		ImageId:        &ecrtypes.ImageIdentifier{ImageTag: &tag},
+		ImageIds:       []ecrtypes.ImageIdentifier{{ImageTag: &tag}},
 	})
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	if out.ImageScanStatus == nil {
-		return "", false, errors.New("no scan status")
+	if len(out.ImageDetails) != 1 {
+		return "", fmt.Errorf("%d images, want 1", len(out.ImageDetails))
 	}
-	switch s := out.ImageScanStatus.Status; s {
-	case ecrtypes.ScanStatusPending, ecrtypes.ScanStatusInProgress:
-		return "", false, nil
-	case ecrtypes.ScanStatusComplete:
-	default:
-		return "", false, fmt.Errorf("scan status %s: %s", s, aws.ToString(out.ImageScanStatus.Description))
+	d := aws.ToString(out.ImageDetails[0].ImageDigest)
+	if d == "" {
+		return "", errors.New("image has no digest")
 	}
-	if out.ImageScanFindings == nil {
-		return "", false, errors.New("scan is complete but has no findings summary")
-	}
-	if n := out.ImageScanFindings.FindingSeverityCounts["CRITICAL"]; n > 0 {
-		return "", false, fmt.Errorf("%d critical findings", n)
-	}
-	if out.ImageId == nil || aws.ToString(out.ImageId.ImageDigest) == "" {
-		return "", false, errors.New("scan findings carry no image digest")
-	}
-	return aws.ToString(out.ImageId.ImageDigest), true, nil
+	return d, nil
 }
 
 // rolloutDone reports whether the deployment running taskDefArn has completed.
@@ -90,12 +78,9 @@ func deployCmd(ctx context.Context, args []string) error {
 	defer cancel()
 
 	repo := *env + "-" + *image
-	digest, done, err := checkScan(ctx, c.ecr, repo, *tag)
+	digest, err := imageDigest(ctx, c.ecr, repo, *tag)
 	if err != nil {
-		return fmt.Errorf("scan of %s:%s: %w", repo, *tag, err)
-	}
-	if !done {
-		return fmt.Errorf("scan of %s:%s is not complete", repo, *tag)
+		return fmt.Errorf("image %s:%s: %w", repo, *tag, err)
 	}
 
 	// Render every family before registering any, so a bad template
@@ -148,7 +133,7 @@ func deployCmd(ctx context.Context, args []string) error {
 	if upd.Service == nil {
 		return fmt.Errorf("update of service %s returned no service", *image)
 	}
-	done, err = rolloutDone(upd.Service.Deployments, serviceArn)
+	done, err := rolloutDone(upd.Service.Deployments, serviceArn)
 	if err != nil {
 		return fmt.Errorf("rollout of %s: %w", *image, err)
 	}

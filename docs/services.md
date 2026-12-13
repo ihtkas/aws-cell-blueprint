@@ -199,7 +199,7 @@ the repo. The build and deploy workflows take a service name; a change builds
 and deploys only the services it touches, or the ones someone picks. See
 [CI/CD](ci-cd.md#r4-to-r6-deploys-from-github-hosted-runners).
 
-A repository per service keeps each service's images, scan findings, access
+A repository per service keeps each service's images, access
 and lifecycle policy separate. The `service` module sets the lifecycle
 policy, with a count per environment in the service's values:
 
