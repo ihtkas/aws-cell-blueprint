@@ -165,6 +165,7 @@ found by name or tag with `data` sources:
 | ALB and database security groups | tag `Name`: `<env>-public-alb`, `<env>-internal-alb`, `<env>-db-<instance>` |
 | Private zone | `internal_domain`, private, in the VPC |
 | Alert topic | name `<env>-alerts` |
+| `db-bootstrap` repository | name `<env>-db-bootstrap` |
 
 The VPC CIDRs don't overlap (`10.10.0.0/16`, `10.20.0.0/16`), so a later
 peering or VPN can't collide. Subnets are derived from `vpc_cidr` and never
@@ -198,8 +199,8 @@ The data and service roots read the catalog, `services/*/service.json` and
 ```
 
 `priority`, `public_paths`, `callers`, `db_instance` and `secret_parts`
-(default 1) are optional, as in the `services` input. `desired_count` is the
-service's task count after a deploy.
+(default 1) are optional. `desired_count` is the service's task count after
+a deploy.
 
 `services/shared.json`:
 
@@ -235,7 +236,7 @@ CODEOWNERS can name a team per directory.
 | `cell:env` | `staging` or `prod` | provider `default_tags`; cellctl |
 | `cell:root` | the root's path under `infra/`, such as `cell/service` | provider `default_tags` |
 | `cell:service` | `<svc>`, or `shared` | each module; cellctl |
-| `cell:component` | on shared resources: `network`, `edge`, `cluster`, `ci`, `db-<instance>`, `queue-<queue>` | the cell, db-instance and queue modules; cellctl for db-bootstrap |
+| `cell:component` | on shared resources: `network`, `edge`, `cluster`, `ci`, `db-<instance>`, `queue-<queue>` | the platform, db-instance and queue modules; cellctl for db-bootstrap |
 
 Every taggable resource a module creates carries `cell:service`, and shared
 ones `cell:component` too. Terraform can't set `default_tags` per module, so
@@ -270,9 +271,9 @@ public `/24`s from `cidrsubnet(vpc_cidr, 8, 240..241)`), one NAT gateway with
 an Elastic IP, the S3 gateway endpoint, the Cloudflare prefix list, the public
 ALB with its certificate and Cloudflare records, the internal ALB with its
 wildcard certificate and private zone, the cluster, the SNS alert topic, the
-`db-bootstrap` repository, the GitHub OIDC provider and CI roles
-(`github.tf`, which also outputs `github_role_arns`). It knows nothing of the
-services.
+`db-bootstrap` repository (keeping its newest 50 images), the GitHub OIDC
+provider and CI roles (`github.tf`, which also outputs `github_role_arns`).
+It knows nothing of the services.
 
 ### Module interfaces
 
@@ -323,9 +324,9 @@ service on the instance; reading the service module's secrets instead would
 make the two module calls depend on each other.
 
 `queue`: inputs `env`, `name`, `consumer`, `consumer_task_role_name`,
-`producer_task_role_names`, `visibility_timeout`, `alarm_topic_arn`. Creates
-the queue, its DLQ, both queue policies, the IAM policies on the consumer and
-producer roles, and the DLQ alarm. No outputs.
+`visibility_timeout`, `alarm_topic_arn`. Creates the queue, its DLQ, their
+TLS-only queue policies, the IAM policy on the consumer's role, and the DLQ
+alarm. No outputs. Producers' grants are in their own service states.
 
 ## Images
 

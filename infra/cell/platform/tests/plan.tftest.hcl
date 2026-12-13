@@ -1,4 +1,4 @@
-# Plans the whole cell for each environment against mock providers, which
+# Plans the platform for each environment against mock providers, which
 # catches wiring errors that validate can't: cycles, and count or for_each on
 # values only known after apply.
 mock_provider "aws" {
@@ -34,7 +34,7 @@ variables {
 # The real provider knows the validation records' names at plan; a mock
 # doesn't, so they are given here.
 override_resource {
-  target          = module.cell.aws_acm_certificate.public
+  target          = module.platform.aws_acm_certificate.public
   override_during = plan
   values = {
     arn = "arn:aws:acm:ap-southeast-1:111111111111:certificate/public"
@@ -48,7 +48,7 @@ override_resource {
 }
 
 override_resource {
-  target          = module.cell.aws_acm_certificate.internal
+  target          = module.platform.aws_acm_certificate.internal
   override_during = plan
   values = {
     arn = "arn:aws:acm:ap-southeast-1:111111111111:certificate/internal"
@@ -64,17 +64,15 @@ override_resource {
 run "staging" {
   command = plan
   variables {
-    env             = "staging"
-    vpc_cidr        = "10.10.0.0/16"
-    ecr_keep_images = 50
+    env      = "staging"
+    vpc_cidr = "10.10.0.0/16"
   }
 }
 
 run "prod" {
   command = plan
   variables {
-    env             = "prod"
-    vpc_cidr        = "10.20.0.0/16"
-    ecr_keep_images = 100
+    env      = "prod"
+    vpc_cidr = "10.20.0.0/16"
   }
 }

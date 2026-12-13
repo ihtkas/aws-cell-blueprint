@@ -14,10 +14,6 @@ variable "consumer_task_role_name" {
   type = string
 }
 
-variable "producer_task_role_names" {
-  type = list(string)
-}
-
 variable "visibility_timeout" {
   type = number
 }
