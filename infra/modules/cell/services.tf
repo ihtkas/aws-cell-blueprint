@@ -79,6 +79,7 @@ module "queue" {
 
   env                      = var.env
   name                     = each.key
+  consumer                 = each.value.consumer
   consumer_task_role_name  = module.service[each.value.consumer].task_role_name
   producer_task_role_names = [for p in each.value.producers : module.service[p].task_role_name]
   visibility_timeout       = each.value.visibility_timeout

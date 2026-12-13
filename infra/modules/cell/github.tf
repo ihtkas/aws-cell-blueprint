@@ -16,6 +16,7 @@ locals {
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
+  tags           = local.tags.ci
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }
@@ -44,6 +45,7 @@ data "aws_iam_policy_document" "github_trust" {
 
 resource "aws_iam_role" "github" {
   for_each = local.github_roles
+  tags     = local.tags.ci
 
   name               = each.key
   assume_role_policy = data.aws_iam_policy_document.github_trust[each.key].json

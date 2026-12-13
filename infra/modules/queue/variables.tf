@@ -6,6 +6,10 @@ variable "name" {
   type = string
 }
 
+variable "consumer" {
+  type = string
+}
+
 variable "consumer_task_role_name" {
   type = string
 }

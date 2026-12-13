@@ -22,7 +22,8 @@ provider "aws" {
 
   default_tags {
     tags = {
-      project = "aws-cell-blueprint"
+      "cell:project" = "aws-cell-blueprint"
+      "cell:root"    = "bootstrap"
     }
   }
 }

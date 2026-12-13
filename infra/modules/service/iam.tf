@@ -9,6 +9,7 @@ data "aws_iam_policy_document" "ecs_tasks_trust" {
 }
 
 resource "aws_iam_role" "exec" {
+  tags               = local.tags
   name               = "${local.full_name}-exec"
   path               = "/cell-exec/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -48,6 +49,7 @@ resource "aws_iam_role_policy" "exec" {
 }
 
 resource "aws_iam_role" "task" {
+  tags               = local.tags
   name               = "${local.full_name}-task"
   path               = "/cell-tasks/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -77,6 +79,7 @@ resource "aws_iam_role_policy" "task" {
 
 resource "aws_iam_role" "migrate_task" {
   count              = var.has_db ? 1 : 0
+  tags               = local.tags
   name               = "${local.full_name}-migrate-task"
   path               = "/cell-tasks/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
@@ -100,6 +103,7 @@ resource "aws_iam_role_policy" "migrate_task" {
 
 resource "aws_iam_role" "ops_task" {
   count              = var.has_db ? 1 : 0
+  tags               = local.tags
   name               = "${local.full_name}-ops-task"
   path               = "/cell-ops/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json

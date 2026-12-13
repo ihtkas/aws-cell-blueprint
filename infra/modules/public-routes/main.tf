@@ -6,7 +6,12 @@ terraform {
   }
 }
 
+locals {
+  tags = { "cell:service" = var.name }
+}
+
 resource "aws_lb_target_group" "this" {
+  tags                 = local.tags
   name                 = "${var.env}-${var.name}-pub"
   target_type          = "ip"
   protocol             = "HTTP"
@@ -21,6 +26,7 @@ resource "aws_lb_target_group" "this" {
 }
 
 resource "aws_lb_listener_rule" "this" {
+  tags         = local.tags
   listener_arn = var.listener_arn
   priority     = var.priority
 

@@ -1,8 +1,16 @@
+locals {
+  tags = {
+    for c in ["network", "edge", "cluster", "ci"] : c => { "cell:service" = "shared", "cell:component" = c }
+  }
+}
+
 resource "aws_ecs_cluster" "this" {
+  tags = local.tags.cluster
   name = "${var.env}-cell"
 }
 
 resource "aws_sns_topic" "alerts" {
+  tags = local.tags.cluster
   name = "${var.env}-alerts"
 }
 
@@ -14,6 +22,7 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 
 resource "aws_ecr_repository" "db_bootstrap" {
   count                = length(var.db_instances) > 0 ? 1 : 0
+  tags                 = local.tags.cluster
   name                 = "${var.env}-db-bootstrap"
   image_tag_mutability = "IMMUTABLE"
 

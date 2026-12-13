@@ -1,14 +1,18 @@
 locals {
   queue = "${var.env}-${var.name}"
+  # The consumer owns the queue, so its cost goes to the consumer.
+  tags = { "cell:service" = var.consumer, "cell:component" = "queue-${var.name}" }
 }
 
 resource "aws_sqs_queue" "dlq" {
+  tags                      = local.tags
   name                      = "${local.queue}-dlq"
   message_retention_seconds = 1209600
   sqs_managed_sse_enabled   = true
 }
 
 resource "aws_sqs_queue" "main" {
+  tags                       = local.tags
   name                       = local.queue
   visibility_timeout_seconds = var.visibility_timeout
   receive_wait_time_seconds  = 20
@@ -98,6 +102,7 @@ resource "aws_iam_role_policy" "send" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
+  tags                = local.tags
   alarm_name          = "${local.queue}-dlq-not-empty"
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"

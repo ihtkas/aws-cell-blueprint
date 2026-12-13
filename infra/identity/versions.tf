@@ -22,8 +22,8 @@ provider "aws" {
 
   default_tags {
     tags = {
-      project = "aws-cell-blueprint"
-      env     = "management"
+      "cell:project" = "aws-cell-blueprint"
+      "cell:root"    = "identity"
     }
   }
 }
