@@ -161,11 +161,11 @@ func runTask(ctx context.Context, c *clients, cluster string, td *ecstypes.TaskD
 			SecurityGroups: []string{aws.ToString(sgs.SecurityGroups[0].GroupId)},
 			AssignPublicIp: ecstypes.AssignPublicIpDisabled,
 		}},
-		StartedBy: &gh.runID,
+		StartedBy:     &gh.runID,
+		PropagateTags: ecstypes.PropagateTagsTaskDefinition,
 		Tags: []ecstypes.Tag{
 			{Key: aws.String("cell:commit"), Value: &gh.sha},
 			{Key: aws.String("cell:actor"), Value: &gh.actor},
-			{Key: aws.String("cell:image-digest"), Value: &digest},
 		},
 	}
 	if command != nil {

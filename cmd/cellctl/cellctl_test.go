@@ -1,6 +1,9 @@
 package main
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,29 +12,59 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-func TestRenderTaskDef(t *testing.T) {
-	const tmpl = `{
-  "containerDefinitions": [{
-    "name": "app",
-    "image": "{{.Image}}",
-    "environment": [{"name": "APP_ENV", "value": "{{.Env}}"}, {"name": "ORDERS_URL", "value": "https://orders.{{.Vars.InternalDomain}}"}]
-  }],
-  "cpu": "256",
-  "tags": [{"key": "cell:security-group", "value": "{{.Env}}-orders"}]
-}`
-	data := templateData{Env: "staging", Image: "img@sha256:abc", Vars: map[string]string{"InternalDomain": "internal.example.com"}}
-
-	in, err := renderTaskDef(tmpl, data)
+// TestPlanDeploy renders every real template, for both environments, from the
+// real catalog.
+func TestPlanDeploy(t *testing.T) {
+	const root = "../../services"
+	services, err := readServices(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := in.ContainerDefinitions[0]
-	if aws.ToString(c.Image) != "img@sha256:abc" || aws.ToString(c.Environment[1].Value) != "https://orders.internal.example.com" || aws.ToString(in.Tags[0].Value) != "staging-orders" {
-		t.Errorf("rendered %+v", in)
+	images := append(slices.Sorted(maps.Keys(services)), "db-bootstrap")
+	for _, env := range []string{"staging", "prod"} {
+		for _, image := range images {
+			data := templateData{Env: env, AccountID: "123456789012", Region: "ap-southeast-1", Image: "img@sha256:abc", InternalDomain: "internal.example.com"}
+			if _, err := planDeploy(root, image, data); err != nil {
+				t.Errorf("%s %s: %v", env, image, err)
+			}
+		}
 	}
 
-	if _, err := renderTaskDef(tmpl+`{"family":"x"}`, data); err == nil {
+	if _, err := planDeploy(root, "orders", templateData{Env: "dev"}); err == nil {
+		t.Error("env missing from service.json: want error")
+	}
+	noCPU := t.TempDir()
+	writeFile(t, noCPU, "orders/service.json", `{"port": 8080, "envs": {"staging": {"memory": 512, "desired_count": 1}}}`)
+	writeFile(t, noCPU, "orders/taskdefs/orders.json", `{}`)
+	if _, err := planDeploy(noCPU, "orders", templateData{Env: "staging"}); err == nil {
+		t.Error("cpu missing from the env entry: want error")
+	}
+	if _, err := renderTaskDef(`{"family":"x"}{"family":"y"}`, templateData{}); err == nil {
 		t.Error("trailing JSON: want error")
+	}
+}
+
+func TestPlanDBBootstrap(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, content string) { writeFile(t, root, path, content) }
+	envs := `{"staging": {"instance_class": "db.t4g.micro", "allocated_storage": 20}}`
+	write("shared.json", `{"db_instances": {"a": {"envs": `+envs+`}, "b": {"envs": `+envs+`}}}`)
+	for svc, inst := range map[string]string{"orders": "a", "billing": "a", "search": "b"} {
+		write(svc+"/service.json", `{"port": 8080, "db_instance": "`+inst+`", "envs": {}}`)
+	}
+	write("db-bootstrap/taskdef.json", `{"containerDefinitions": [{"name": "app", "environment": [{"name": "SERVICES", "value": "{{.Services}}"}]}]}`)
+
+	p, err := planDeploy(root, "db-bootstrap", templateData{Env: "staging"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range p.families {
+		got[aws.ToString(f.in.Family)+" "+tagValue(f.in.Tags, "cell:component")] = aws.ToString(f.in.ContainerDefinitions[0].Environment[0].Value)
+	}
+	want := map[string]string{"staging-db-bootstrap-a db-a": "billing,orders", "staging-db-bootstrap-b db-b": "search"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
@@ -96,5 +129,16 @@ func TestTaskOutcome(t *testing.T) {
 		if ran != tc.ran || (err != nil) != tc.wantErr {
 			t.Errorf("%s: got %v, %v", tc.name, ran, err)
 		}
+	}
+}
+
+func writeFile(t *testing.T, root, path, content string) {
+	t.Helper()
+	path = filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
