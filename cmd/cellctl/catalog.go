@@ -92,8 +92,8 @@ func planDeploy(root, image string, data templateData) (deployPlan, error) {
 	if !ok {
 		return deployPlan{}, fmt.Errorf("%s: no envs.%s", path, data.Env)
 	}
-	if e.DesiredCount == nil {
-		return deployPlan{}, fmt.Errorf("%s: no envs.%s.desired_count", path, data.Env)
+	if e.CPU == 0 || e.Memory == 0 || e.DesiredCount == nil {
+		return deployPlan{}, fmt.Errorf("%s: envs.%s needs cpu, memory and desired_count", path, data.Env)
 	}
 	data.CPU, data.Memory = strconv.Itoa(e.CPU), strconv.Itoa(e.Memory)
 

@@ -33,6 +33,12 @@ func TestPlanDeploy(t *testing.T) {
 	if _, err := planDeploy(root, "orders", templateData{Env: "dev"}); err == nil {
 		t.Error("env missing from service.json: want error")
 	}
+	noCPU := t.TempDir()
+	writeFile(t, noCPU, "orders/service.json", `{"port": 8080, "envs": {"staging": {"memory": 512, "desired_count": 1}}}`)
+	writeFile(t, noCPU, "orders/taskdefs/orders.json", `{}`)
+	if _, err := planDeploy(noCPU, "orders", templateData{Env: "staging"}); err == nil {
+		t.Error("cpu missing from the env entry: want error")
+	}
 	if _, err := renderTaskDef(`{"family":"x"}{"family":"y"}`, templateData{}); err == nil {
 		t.Error("trailing JSON: want error")
 	}
@@ -40,16 +46,7 @@ func TestPlanDeploy(t *testing.T) {
 
 func TestPlanDBBootstrap(t *testing.T) {
 	root := t.TempDir()
-	write := func(path, content string) {
-		t.Helper()
-		path = filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := func(path, content string) { writeFile(t, root, path, content) }
 	envs := `{"staging": {"instance_class": "db.t4g.micro", "allocated_storage": 20}}`
 	write("shared.json", `{"db_instances": {"a": {"envs": `+envs+`}, "b": {"envs": `+envs+`}}}`)
 	for svc, inst := range map[string]string{"orders": "a", "billing": "a", "search": "b"} {
@@ -132,5 +129,16 @@ func TestTaskOutcome(t *testing.T) {
 		if ran != tc.ran || (err != nil) != tc.wantErr {
 			t.Errorf("%s: got %v, %v", tc.name, ran, err)
 		}
+	}
+}
+
+func writeFile(t *testing.T, root, path, content string) {
+	t.Helper()
+	path = filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
