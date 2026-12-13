@@ -1,17 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"slices"
-	"text/template"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -53,58 +47,6 @@ func checkScan(ctx context.Context, c ecrAPI, repo, tag string) (digest string, 
 	return aws.ToString(out.ImageId.ImageDigest), true, nil
 }
 
-type deployFile struct {
-	Vars   map[string]string     `json:"vars"`
-	Images map[string]imageEntry `json:"images"`
-}
-
-type imageEntry struct {
-	Families     []string `json:"families"`
-	DesiredCount *int32   `json:"desired_count"`
-}
-
-type templateData struct {
-	Env       string
-	AccountID string
-	Region    string
-	Image     string
-	Vars      map[string]string
-}
-
-// renderTaskDef executes a task definition template and decodes it into the
-// SDK input. The SDK structs have no JSON tags; encoding/json matches the
-// API's camelCase names to the Go fields case-insensitively.
-func renderTaskDef(text string, data templateData) (*ecs.RegisterTaskDefinitionInput, error) {
-	t, err := template.New("taskdef").Option("missingkey=error").Parse(text)
-	if err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		return nil, err
-	}
-	var in ecs.RegisterTaskDefinitionInput
-	if err := decodeStrict(&buf, &in); err != nil {
-		return nil, err
-	}
-	return &in, nil
-}
-
-// decodeStrict decodes exactly one JSON value into v, rejecting unknown
-// fields and anything after the value.
-func decodeStrict(r io.Reader, v any) error {
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err != io.EOF {
-		return errors.New("unexpected data after the JSON value")
-	}
-	return nil
-}
-
 // rolloutDone reports whether the deployment running taskDefArn has completed.
 func rolloutDone(deployments []ecstypes.Deployment, taskDefArn string) (bool, error) {
 	for _, d := range deployments {
@@ -136,20 +78,9 @@ func deployCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	deployPath := filepath.Join("deploy", *env+".json")
-	df, err := readDeployFile(deployPath)
-	if err != nil {
-		return err
-	}
-	entry, ok := df.Images[*image]
-	if !ok {
-		return fmt.Errorf("%s lists no image %q", deployPath, *image)
-	}
-	if len(entry.Families) == 0 {
-		return fmt.Errorf("%s lists no families for %s", deployPath, *image)
-	}
-	if entry.DesiredCount != nil && !slices.Contains(entry.Families, *image) {
-		return fmt.Errorf("%s sets desired_count for %s but does not list family %s", deployPath, *image, *image)
+	internalDomain := os.Getenv("INTERNAL_DOMAIN")
+	if internalDomain == "" {
+		return errors.New("INTERNAL_DOMAIN is not set")
 	}
 	c, err := newClients(ctx)
 	if err != nil {
@@ -167,39 +98,28 @@ func deployCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("scan of %s:%s is not complete", repo, *tag)
 	}
 
-	data := templateData{
-		Env:       *env,
-		AccountID: c.account,
-		Region:    c.region,
-		Image:     fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com/%s@%s", c.account, c.region, repo, digest),
-		Vars:      df.Vars,
-	}
 	// Render every family before registering any, so a bad template
 	// registers nothing.
-	inputs := make([]*ecs.RegisterTaskDefinitionInput, len(entry.Families))
-	for i, family := range entry.Families {
-		path := filepath.Join("deploy", "taskdefs", family+".json")
-		text, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		in, err := renderTaskDef(string(text), data)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		in.Family = aws.String(*env + "-" + family)
-		in.Tags = append(in.Tags, ecstypes.Tag{Key: aws.String("cell:image-digest"), Value: &digest})
-		inputs[i] = in
+	plan, err := planDeploy("services", *image, templateData{
+		Env:            *env,
+		AccountID:      c.account,
+		Region:         c.region,
+		Image:          fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com/%s@%s", c.account, c.region, repo, digest),
+		InternalDomain: internalDomain,
+	})
+	if err != nil {
+		return err
 	}
 	var serviceArn string
 	var migrate *ecs.RegisterTaskDefinitionOutput
-	for i, family := range entry.Families {
-		out, err := c.ecs.RegisterTaskDefinition(ctx, inputs[i])
+	for _, f := range plan.families {
+		f.in.Tags = append(f.in.Tags, ecsTag("cell:image-digest", digest))
+		out, err := c.ecs.RegisterTaskDefinition(ctx, f.in)
 		if err != nil {
-			return fmt.Errorf("family %s: %w", family, err)
+			return fmt.Errorf("family %s: %w", f.name, err)
 		}
 		fmt.Println("registered", aws.ToString(out.TaskDefinition.TaskDefinitionArn))
-		switch family {
+		switch f.name {
 		case *image:
 			serviceArn = aws.ToString(out.TaskDefinition.TaskDefinitionArn)
 		case *image + "-migrate":
@@ -213,14 +133,14 @@ func deployCmd(ctx context.Context, args []string) error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
-	if entry.DesiredCount == nil {
+	if plan.desiredCount == nil {
 		return nil
 	}
 	upd, err := c.ecs.UpdateService(ctx, &ecs.UpdateServiceInput{
 		Cluster:        &cluster,
 		Service:        image,
 		TaskDefinition: &serviceArn,
-		DesiredCount:   entry.DesiredCount,
+		DesiredCount:   plan.desiredCount,
 	})
 	if err != nil {
 		return err
@@ -251,18 +171,6 @@ func deployCmd(ctx context.Context, args []string) error {
 	}
 	fmt.Println("rollout complete:", serviceArn)
 	return nil
-}
-
-func readDeployFile(path string) (deployFile, error) {
-	var df deployFile
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return df, err
-	}
-	if err := decodeStrict(bytes.NewReader(b), &df); err != nil {
-		return df, fmt.Errorf("%s: %w", path, err)
-	}
-	return df, nil
 }
 
 func failureReasons(fs []ecstypes.Failure) []string {

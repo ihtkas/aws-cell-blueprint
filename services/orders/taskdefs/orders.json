@@ -3,8 +3,8 @@
   "networkMode": "awsvpc",
   "requiresCompatibilities": ["FARGATE"],
   "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
-  "cpu": "256",
-  "memory": "512",
+  "cpu": "{{.CPU}}",
+  "memory": "{{.Memory}}",
   "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-orders-exec",
   "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-tasks/{{.Env}}-orders-task",
   "containerDefinitions": [

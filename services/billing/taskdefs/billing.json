@@ -3,8 +3,8 @@
   "networkMode": "awsvpc",
   "requiresCompatibilities": ["FARGATE"],
   "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
-  "cpu": "256",
-  "memory": "512",
+  "cpu": "{{.CPU}}",
+  "memory": "{{.Memory}}",
   "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-billing-exec",
   "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-tasks/{{.Env}}-billing-task",
   "containerDefinitions": [
@@ -21,7 +21,7 @@
         { "name": "SECRET_PARTS", "value": "{{.Env}}/apps/billing-1" },
         { "name": "DB_SECRET_ID", "value": "{{.Env}}/db/billing/app" },
         { "name": "QUEUE_URL", "value": "https://sqs.{{.Region}}.amazonaws.com/{{.AccountID}}/{{.Env}}-billing-events" },
-        { "name": "ORDERS_URL", "value": "https://orders.{{.Vars.InternalDomain}}" }
+        { "name": "ORDERS_URL", "value": "https://orders.{{.InternalDomain}}" }
       ],
       "logConfiguration": {
         "logDriver": "awslogs",

@@ -55,4 +55,5 @@ jobs:
           ENV: ${{ inputs.environment }}
           IMAGE: ${{ inputs.image }}
           TAG: ${{ inputs.tag }}
+          INTERNAL_DOMAIN: ${{ vars.INTERNAL_DOMAIN }}
         run: go run ./cmd/cellctl deploy --env "$ENV" --image "$IMAGE" --tag "$TAG"
