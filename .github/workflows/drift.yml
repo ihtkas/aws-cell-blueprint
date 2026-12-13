@@ -33,7 +33,6 @@ jobs:
       TF_VAR_github_owner_id: ${{ vars.REPO_OWNER_ID }}
       TF_VAR_github_repo: ${{ vars.REPO_NAME }}
       TF_VAR_github_repo_id: ${{ vars.REPO_ID }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
@@ -47,4 +46,5 @@ jobs:
       # The plan names accounts, ARNs and domains, and Actions logs in a public repo are public.
       - env:
           ENV: ${{ matrix.env }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: terraform -chdir=infra/cell plan -detailed-exitcode -lock=false -input=false -var-file="envs/${ENV}.tfvars" > /dev/null
