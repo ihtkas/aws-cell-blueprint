@@ -1,5 +1,5 @@
-# AWS accepts these only once it has seen the keys on a resource, so this
-# file is applied after the first cell apply (see infra/README.md).
+# AWS accepts these only once it has seen the keys on a resource, so they are
+# applied after the first cell apply (infra/README.md, step 7).
 resource "aws_ce_cost_allocation_tag" "cell" {
   for_each = toset(["cell:env", "cell:service", "cell:component"])
 
