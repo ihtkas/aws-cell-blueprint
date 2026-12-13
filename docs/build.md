@@ -110,8 +110,9 @@ Checks and guards:
 
 - `cellctl check-catalog` validates the whole catalog in CI: names match the
   pattern above, every environment is present with its sizes, callers, queue
-  producers and consumers, and `db_instance` name things that exist, and
-  priorities are unique. No single state sees the whole cell, so these
+  producers and consumers, and `db_instance` name things that exist,
+  priorities are unique, and each service has `taskdefs/<svc>.json`, plus
+  `<svc>-migrate.json` exactly when it has a database. No single state sees the whole cell, so these
   checks live in Go.
 - Stateful resources carry `prevent_destroy`: the RDS instance, the KMS keys
   and the state bucket. RDS also has `deletion_protection` and takes a final
