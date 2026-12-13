@@ -1,0 +1,11 @@
+{
+  "port": 8080,
+  "priority": 10,
+  "public_paths": ["/orders", "/orders/*"],
+  "callers": ["billing"],
+  "db_instance": "main",
+  "envs": {
+    "staging": { "cpu": 256, "memory": 512, "desired_count": 1 },
+    "prod": { "cpu": 256, "memory": 512, "desired_count": 1 }
+  }
+}
