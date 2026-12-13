@@ -1,5 +1,5 @@
-// Command cellctl holds the logic of the CI workflows: scan checks, deploys
-// and ops runs.
+// Command cellctl holds the logic of the CI workflows: scan checks, deploys,
+// ops runs, catalog checks and the list of Terraform states.
 package main
 
 import (
@@ -78,7 +78,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: cellctl scan-check|deploy|ops-run [flags]")
+		return errors.New("usage: cellctl scan-check|deploy|ops-run|check-catalog|stacks [flags]")
 	}
 	switch args[0] {
 	case "scan-check":
@@ -87,6 +87,10 @@ func run(ctx context.Context, args []string) error {
 		return deployCmd(ctx, args[1:])
 	case "ops-run":
 		return opsRunCmd(ctx, args[1:])
+	case "check-catalog":
+		return checkCatalogCmd(args[1:])
+	case "stacks":
+		return stacksCmd(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
