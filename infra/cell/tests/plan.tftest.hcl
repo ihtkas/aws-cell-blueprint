@@ -1,6 +1,6 @@
-# Plans the whole staging cell against mock providers, which catches wiring
-# errors that validate can't: cycles, and count or for_each on values only
-# known after apply.
+# Plans the whole cell for each environment against mock providers, which
+# catches wiring errors that validate can't: cycles, and count or for_each on
+# values only known after apply.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = { names = ["ap-southeast-1a", "ap-southeast-1b", "ap-southeast-1c"] }
@@ -61,6 +61,20 @@ override_resource {
   }
 }
 
-run "plan" {
+run "staging" {
   command = plan
+  variables {
+    env             = "staging"
+    vpc_cidr        = "10.10.0.0/16"
+    ecr_keep_images = 50
+  }
+}
+
+run "prod" {
+  command = plan
+  variables {
+    env             = "prod"
+    vpc_cidr        = "10.20.0.0/16"
+    ecr_keep_images = 100
+  }
 }

@@ -82,6 +82,19 @@ variable "services" {
     ])
     error_message = "A service with public_paths or callers must set priority."
   }
+
+  validation {
+    condition     = alltrue([for k in keys(var.services) : can(regex("^[a-z][a-z0-9-]{1,19}$", k))])
+    error_message = "Every service name must match ^[a-z][a-z0-9-]{1,19}$."
+  }
+
+  validation {
+    condition = (
+      length(distinct([for s in var.services : s.priority if s.priority != null])) ==
+      length([for s in var.services : s.priority if s.priority != null])
+    )
+    error_message = "Service priorities must be unique."
+  }
 }
 
 variable "db_instances" {
@@ -89,6 +102,11 @@ variable "db_instances" {
     instance_class    = string
     allocated_storage = number
   }))
+
+  validation {
+    condition     = alltrue([for k in keys(var.db_instances) : can(regex("^[a-z][a-z0-9-]{1,19}$", k))])
+    error_message = "Every db_instances name must match ^[a-z][a-z0-9-]{1,19}$."
+  }
 }
 
 variable "queues" {

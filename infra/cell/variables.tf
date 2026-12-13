@@ -1,3 +1,15 @@
+variable "env" {
+  type = string
+}
+
+variable "vpc_cidr" {
+  type = string
+}
+
+variable "ecr_keep_images" {
+  type = number
+}
+
 variable "account_id" {
   type = string
 }

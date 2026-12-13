@@ -29,4 +29,4 @@ jobs:
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done
-      - run: terraform -chdir=infra/envs/staging test
+      - run: terraform -chdir=infra/cell test

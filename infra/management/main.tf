@@ -7,6 +7,8 @@ resource "aws_organizations_organization" "this" {
     "iam.amazonaws.com",
     "sso.amazonaws.com",
   ]
+
+  enabled_policy_types = ["TAG_POLICY"]
 }
 
 resource "aws_organizations_account" "staging" {

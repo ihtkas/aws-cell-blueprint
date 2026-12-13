@@ -1,11 +1,18 @@
 locals {
   identifier = "${var.env}-${var.name}"
   bootstrap  = "${var.env}-db-bootstrap-${var.name}"
+  tags       = { "cell:service" = "shared", "cell:component" = "db-${var.name}" }
 }
 
 resource "aws_kms_key" "db" {
-  description         = "RDS instance ${local.identifier}"
-  enable_key_rotation = true
+  tags                    = local.tags
+  description             = "RDS instance ${local.identifier}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_kms_alias" "db" {
@@ -14,6 +21,7 @@ resource "aws_kms_alias" "db" {
 }
 
 resource "aws_db_parameter_group" "this" {
+  tags   = local.tags
   name   = "${local.identifier}-postgres18"
   family = "postgres18"
 
@@ -45,6 +53,7 @@ resource "aws_db_parameter_group" "this" {
 }
 
 resource "aws_db_subnet_group" "this" {
+  tags       = local.tags
   name       = local.identifier
   subnet_ids = var.private_subnet_ids
 }
@@ -53,17 +62,17 @@ resource "aws_security_group" "db" {
   name   = "${var.env}-db-${var.name}"
   vpc_id = var.vpc_id
 
-  tags = {
-    Name = "${var.env}-db-${var.name}"
-  }
+  tags = merge(local.tags, { Name = "${var.env}-db-${var.name}" })
 }
 
 resource "aws_cloudwatch_log_group" "db" {
+  tags              = local.tags
   name              = "/aws/rds/instance/${local.identifier}/postgresql"
   retention_in_days = 180
 }
 
 resource "aws_db_instance" "this" {
+  tags           = local.tags
   identifier     = local.identifier
   engine         = "postgres"
   engine_version = "18.7"
@@ -96,18 +105,21 @@ resource "aws_db_instance" "this" {
 
   # Otherwise RDS creates the log group itself, with no retention.
   depends_on = [aws_cloudwatch_log_group.db]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_security_group" "bootstrap" {
   name   = local.bootstrap
   vpc_id = var.vpc_id
 
-  tags = {
-    Name = local.bootstrap
-  }
+  tags = merge(local.tags, { Name = local.bootstrap })
 }
 
 resource "aws_vpc_security_group_egress_rule" "bootstrap_https" {
+  tags              = local.tags
   security_group_id = aws_security_group.bootstrap.id
   ip_protocol       = "tcp"
   from_port         = 443
@@ -116,6 +128,7 @@ resource "aws_vpc_security_group_egress_rule" "bootstrap_https" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "bootstrap_db" {
+  tags                         = local.tags
   security_group_id            = aws_security_group.bootstrap.id
   ip_protocol                  = "tcp"
   from_port                    = 5432
@@ -124,6 +137,7 @@ resource "aws_vpc_security_group_egress_rule" "bootstrap_db" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_bootstrap" {
+  tags                         = local.tags
   security_group_id            = aws_security_group.db.id
   ip_protocol                  = "tcp"
   from_port                    = 5432
@@ -132,6 +146,7 @@ resource "aws_vpc_security_group_ingress_rule" "db_from_bootstrap" {
 }
 
 resource "aws_cloudwatch_log_group" "bootstrap" {
+  tags              = local.tags
   name              = "/ecs/${local.bootstrap}"
   retention_in_days = 180
 }
@@ -148,6 +163,7 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 }
 
 resource "aws_iam_role" "bootstrap_exec" {
+  tags               = local.tags
   name               = "${local.bootstrap}-exec"
   path               = "/cell-exec/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
@@ -181,6 +197,7 @@ resource "aws_iam_role_policy" "bootstrap_exec" {
 }
 
 resource "aws_iam_role" "bootstrap_task" {
+  tags               = local.tags
   name               = "${local.bootstrap}-task"
   path               = "/cell-ops/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json

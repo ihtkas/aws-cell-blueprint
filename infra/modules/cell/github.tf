@@ -8,14 +8,17 @@ locals {
     gha-build-push     = { environments = ["staging", "production"], policy = data.aws_iam_policy_document.github_push.json }
     gha-deploy-staging = { environments = ["staging"], policy = data.aws_iam_policy_document.github_deploy.json }
     gha-ops-staging    = { environments = ["staging-ops"], policy = data.aws_iam_policy_document.github_ops.json }
+    gha-plan-staging   = { environments = ["staging-plan"], policy = data.aws_iam_policy_document.github_plan.json }
     } : {
     gha-push-prod   = { environments = ["production"], policy = data.aws_iam_policy_document.github_push.json }
     gha-deploy-prod = { environments = ["production"], policy = data.aws_iam_policy_document.github_deploy.json }
     gha-ops-prod    = { environments = ["prod-ops"], policy = data.aws_iam_policy_document.github_ops.json }
+    gha-plan-prod   = { environments = ["prod-plan"], policy = data.aws_iam_policy_document.github_plan.json }
   }
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
+  tags           = local.tags.ci
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }
@@ -44,6 +47,7 @@ data "aws_iam_policy_document" "github_trust" {
 
 resource "aws_iam_role" "github" {
   for_each = local.github_roles
+  tags     = local.tags.ci
 
   name               = each.key
   assume_role_policy = data.aws_iam_policy_document.github_trust[each.key].json
@@ -178,6 +182,23 @@ data "aws_iam_policy_document" "github_ops" {
       variable = "iam:PassedToService"
       values   = ["ecs-tasks.amazonaws.com"]
     }
+  }
+}
+
+# A plan refreshes every resource in the cell, so the plan role can read them all.
+resource "aws_iam_role_policy_attachment" "github_plan_read_only" {
+  role       = aws_iam_role.github["gha-plan-${var.env}"].name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+data "aws_iam_policy_document" "github_plan" {
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${var.account_id}-tfstate"]
+  }
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["arn:aws:s3:::${var.account_id}-tfstate/*"]
   }
 }
 

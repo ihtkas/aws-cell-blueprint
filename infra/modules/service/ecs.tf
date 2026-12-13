@@ -1,5 +1,6 @@
 # Placeholder only: CI registers every real revision, and the service ignores task_definition changes.
 resource "aws_ecs_task_definition" "this" {
+  tags                     = local.tags
   family                   = local.full_name
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -33,11 +34,15 @@ resource "aws_ecs_task_definition" "this" {
 }
 
 resource "aws_ecs_service" "this" {
+  tags            = local.tags
   name            = var.name
   cluster         = var.cluster_arn
   task_definition = aws_ecs_task_definition.this.arn
   launch_type     = "FARGATE"
   desired_count   = 0
+
+  propagate_tags          = "SERVICE"
+  enable_ecs_managed_tags = true
 
   network_configuration {
     subnets          = var.private_subnet_ids

@@ -3,6 +3,8 @@
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+!/infra/cell/envs/*.tfvars
+*.local.tfvars
 .DS_Store
 local_override.tf
 # Overrides common global ignores for files this repo needs.

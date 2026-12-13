@@ -1,6 +1,7 @@
 data "cloudflare_ip_ranges" "this" {}
 
 resource "aws_ec2_managed_prefix_list" "cloudflare" {
+  tags           = local.tags.edge
   name           = "${var.env}-cloudflare"
   address_family = "IPv4"
   max_entries    = length(data.cloudflare_ip_ranges.this.ipv4_cidrs)
@@ -16,10 +17,11 @@ resource "aws_ec2_managed_prefix_list" "cloudflare" {
 resource "aws_security_group" "public_alb" {
   name   = "${var.env}-public-alb"
   vpc_id = aws_vpc.this.id
-  tags   = { Name = "${var.env}-public-alb" }
+  tags   = merge(local.tags.edge, { Name = "${var.env}-public-alb" })
 }
 
 resource "aws_vpc_security_group_ingress_rule" "public_alb_from_cloudflare" {
+  tags              = local.tags.edge
   security_group_id = aws_security_group.public_alb.id
   prefix_list_id    = aws_ec2_managed_prefix_list.cloudflare.id
   ip_protocol       = "tcp"
@@ -28,6 +30,7 @@ resource "aws_vpc_security_group_ingress_rule" "public_alb_from_cloudflare" {
 }
 
 resource "aws_lb" "public" {
+  tags                       = local.tags.edge
   name                       = "${var.env}-public"
   load_balancer_type         = "application"
   internal                   = false
@@ -37,6 +40,7 @@ resource "aws_lb" "public" {
 }
 
 resource "aws_acm_certificate" "public" {
+  tags              = local.tags.edge
   domain_name       = var.public_hostname
   validation_method = "DNS"
 
@@ -63,6 +67,7 @@ resource "aws_acm_certificate_validation" "public" {
 }
 
 resource "aws_lb_listener" "public" {
+  tags              = local.tags.edge
   load_balancer_arn = aws_lb.public.arn
   port              = 443
   protocol          = "HTTPS"
