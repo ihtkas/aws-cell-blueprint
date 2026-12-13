@@ -4,8 +4,13 @@ locals {
 }
 
 resource "aws_kms_key" "db" {
-  description         = "RDS instance ${local.identifier}"
-  enable_key_rotation = true
+  description             = "RDS instance ${local.identifier}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_kms_alias" "db" {
@@ -96,6 +101,10 @@ resource "aws_db_instance" "this" {
 
   # Otherwise RDS creates the log group itself, with no retention.
   depends_on = [aws_cloudwatch_log_group.db]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_security_group" "bootstrap" {
