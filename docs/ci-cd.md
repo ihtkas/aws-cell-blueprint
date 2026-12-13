@@ -11,7 +11,7 @@ How code and one-off jobs reach the cell, and how that automation is tested.
 |---|---|---|---|
 | R4 | CI reaches AWS without stored keys | GitHub OIDC to IAM roles scoped to repo + environment | 0 |
 | R5 | Prod changes need an approver who is not the requester | Non-author code-owner review before merging to main, with prod environments locked to main (GitHub Team) | 0 |
-| R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan before deploy, deploy by digest, ECS rollback on failure; only `main` can write to the prod repository | 0 |
+| R6 | Build once, deploy the same image everywhere | One image for staging and prod, told apart by `APP_ENV`; immutable tags, scan before push, deploy by digest, ECS rollback on failure; only `main` can write to the prod repository | 0 |
 | R7 | Ad hoc scripts and backfills run reviewed, least-privilege, logged | Separate ECS task definition and IAM role, launched by run-task from a reviewed workflow that someone runs by hand | 0 |
 | R8 | Recurring jobs | A GitHub scheduled workflow per job, running the same ops task; EventBridge Scheduler later | 0 |
 
@@ -54,13 +54,14 @@ How the lock works:
 
 | Role | Account | Trusted environment | Allowed actions |
 |---|---|---|---|
-| `gha-build-push` | Staging | staging (any branch), production (main only) | `ecr:GetAuthorizationToken`; push actions, `DescribeImages` and `DescribeImageScanFindings` on the staging repository only |
+| `gha-build-push` | Staging | staging (any branch), production (main only) | `ecr:GetAuthorizationToken`; push actions on the staging repository only |
 | `gha-push-prod` | Prod | production (main only) | The same, on the prod repository only |
-| `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImages` and `DescribeImageScanFindings`; `ecs:RegisterTaskDefinition` and `DescribeTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
+| `gha-deploy-staging` | Staging | staging (any branch) | `ecr:DescribeImages`; `ecs:RegisterTaskDefinition`; `UpdateService` and `DescribeServices` on the two services; `RunTask` and `DescribeTasks` on the `migrate` family; `iam:PassRole` on the task and execution roles of every family, with `iam:PassedToService` = `ecs-tasks.amazonaws.com` |
 | `gha-deploy-prod` | Prod | production (main only) | The same as staging, scoped to prod |
 | `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
-| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles; read the ops log group |
-| `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
+| `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles. The workflow prints where the task logs are; reading them needs SSO |
+| `gha-plan-staging` / `gha-plan-prod` | Each | staging-plan / prod-plan | `ReadOnlyAccess` and read on the state bucket, for the daily drift check. The plan output stays out of the log; reading it needs SSO |
+| `gha-tf-apply` | Each | infra | Apply rights. Phase 1, when Terraform applies only from CI |
 
 PassRole is the sensitive right. A role that can register task definitions can
 run any image with the task role's permissions. Scope PassRole to named roles
@@ -77,9 +78,9 @@ staging deploy.
 
 Terraform creates the services, but CI owns the task definitions: it
 registers each revision from templates in the repo, for example
-`deploy/taskdefs/api.json`, filling in the image digest and `APP_ENV`. Each
-service's desired count sits in a deploy file beside them, so it is reviewed
-like code and set by the same `UpdateService` call.
+`services/orders/taskdefs/orders.json`, filling in the image digest and
+`APP_ENV`. Each service's desired count sits in its `service.json` beside
+them, so it is reviewed like code and set by the same `UpdateService` call.
 
 Build and deploy are separate workflows, and either can run by hand
 (`workflow_dispatch`) or on a trigger:
@@ -99,8 +100,13 @@ deploy; ops jobs run in staging or prod](diagrams/ci-cd.svg)
 Steps:
 
 1. Pull request: build and test with no AWS access.
-2. Build and push, once for ARM64 on a GitHub-hosted ARM64 runner, tagged
-   `sha-<commit>`:
+2. Build, scan and push, once for ARM64 on a GitHub-hosted ARM64 runner,
+   tagged `sha-<commit>`:
+   - Trivy, pinned by digest, scans the built image before the push and
+     fails the job on any critical finding. ECR basic scanning can't read
+     distroless images, so ECR doesn't scan. The build workflow is the only
+     check: a branch run can change it and push an unscanned image, but only
+     to staging, since only `main` builds reach the prod repository.
    - A branch build runs in `staging` and pushes to the staging repository.
    - A `main` build runs in `production` and pushes the same image to both
      the staging and prod repositories, using `gha-build-push` and
@@ -108,23 +114,19 @@ Steps:
    - Tags are immutable. A branch run could take a tag before `main` builds
      that commit; `main`'s push to staging then fails loudly, and prod is
      unaffected.
-3. Scan: the job waits for the ECR scan to finish (`aws ecr wait
-   image-scan-complete`) and fails on critical findings. A scan on push runs
-   after the push, so each deploy job checks the findings for its digest
-   again before deploying.
-4. Deploy, to staging (any image in the staging repository) or to prod (any
+3. Deploy, to staging (any image in the staging repository) or to prod (any
    image in the prod repository, so `main` builds only; the workflow must run
    from `main`). Each deploy:
    1. registers new revisions of the service's families (the service, its
       ops jobs, and `migrate` if it has a database) with the image digest,
    2. runs the `migrate` task and fails unless it exits 0,
-   3. updates both services, with the deployment circuit breaker set to roll
-      back,
+   3. updates the image's service, with the deployment circuit breaker set
+      to roll back,
    4. polls each service's new deployment until its `rolloutState` is
       `COMPLETED`, and fails on `FAILED`. The `services-stable` waiter isn't
       enough: after a rollback the service is stable again on the old
       revision, so the waiter would pass. It also gives up after 10 minutes.
-5. A rollback is a deploy of an earlier tag, or a revert PR.
+4. A rollback is a deploy of an earlier tag, or a revert PR.
 
 Prod deploys may pick any tag in the prod repository, so a rollback is one
 deploy of an earlier tag. The cost: anyone with write access can put an
@@ -143,8 +145,9 @@ Workflow hygiene, all Phase 0:
   read-only.
 - Third-party actions pinned to a commit SHA, kept current by Dependabot,
   which also bumps the Terraform providers (see
-  [base setup](base-setup.md#terraform-providers)).
-- CODEOWNERS on `.github/workflows/`, `infra/` and `ops/`. A main-branch ruleset
+  [base setup](base-setup.md#terraform-providers)). The Trivy image is
+  pinned by digest in the build workflow and bumped by hand.
+- CODEOWNERS on every path. A main-branch ruleset
   requires one approval and approval of the latest push, with no bypass.
 - No `pull_request_target` workflows.
 - Keep the audit record in AWS, not only in GitHub. Task logs and Postgres

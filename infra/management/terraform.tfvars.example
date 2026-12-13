@@ -1,0 +1,5 @@
+account_id         = "111111111111"
+staging_email      = "aws-staging@example.com"
+prod_email         = "aws-prod@example.com"
+alert_email        = "alerts@example.com"
+monthly_budget_usd = 100

@@ -1094,7 +1094,7 @@ opened. The complete license is preserved in
 
         <!-- Edge paths -->
         <path data-edge-from="build" data-edge-to="head_check" data-edge-label="main image" data-edge-key="0" data-edge-id="build-head" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="400.8,280;400.8,306;542.4,306;542.4,346" d="M 400.8 280 L 400.8 298 Q 400.8 306 408.8 306 L 534.4 306 Q 542.4 306 542.4 314 L 542.4 346" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="build" data-edge-to="scan_fail" data-edge-label="scan on push" data-edge-key="1" data-edge-id="build-scan" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="376.8,280;376.8,472" d="M 376.8 280 L 376.8 472" class="a-security" data-animate="edge" style="--step: 6;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="build" data-edge-to="scan_fail" data-edge-label="Trivy scan" data-edge-key="1" data-edge-id="build-scan" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="376.8,280;376.8,472" d="M 376.8 280 L 376.8 472" class="a-security" data-animate="edge" style="--step: 6;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
         <path data-edge-from="build" data-edge-to="deploy_stg" data-edge-label="any tag" data-edge-key="2" data-edge-id="build-stg" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="444.8,246;496.4,246" d="M 444.8 246 L 496.4 246" class="a-default" data-animate="edge" style="--step: 7;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <path data-edge-from="head_check" data-edge-to="deploy_prod" data-edge-label="yes" data-edge-key="3" data-edge-id="head-prod" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="598.4,372;636.4,372" d="M 598.4 372 L 636.4 372" class="a-emphasis" data-animate="edge" style="--step: 3;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="head_check" data-edge-to="stale" data-edge-label="no" data-edge-key="4" data-edge-id="head-stale" data-composition-routing="workflow-v2-auto" data-edge-role="error" data-composition-points="542.4,398;542.4,472" d="M 542.4 398 L 542.4 472" class="a-security" data-animate="edge" style="--step: 9;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
@@ -1256,9 +1256,9 @@ opened. The complete license is preserved in
           <rect x="442.6" y="286" width="58" height="14" rx="3" class="c-mask"/>
           <text x="471.6" y="296" class="t-edge-emphasis" font-size="8" text-anchor="middle">main image</text>
         </g>
-        <g data-edge-from="build" data-edge-to="scan_fail" data-edge-label="scan on push" data-edge-key="1" data-edge-id="build-scan">
-          <rect x="343" y="366" width="67.6" height="14" rx="3" class="c-mask"/>
-          <text x="376.8" y="376" class="t-edge-security" font-size="8" text-anchor="middle">scan on push</text>
+        <g data-edge-from="build" data-edge-to="scan_fail" data-edge-label="Trivy scan" data-edge-key="1" data-edge-id="build-scan">
+          <rect x="347.8" y="366" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="376.8" y="376" class="t-edge-security" font-size="8" text-anchor="middle">Trivy scan</text>
         </g>
         <g data-edge-from="build" data-edge-to="deploy_stg" data-edge-label="any tag" data-edge-key="2" data-edge-id="build-stg">
           <rect x="448.8" y="226" width="43.6" height="14" rx="3" class="c-mask"/>

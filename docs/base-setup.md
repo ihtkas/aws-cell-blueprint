@@ -261,7 +261,7 @@ family, kept 180 days.
 | `api` | `sqs:SendMessage` on the queue; read `<env>/apps/api-*` and the app database user's secret | Pull from its own ECR repository; write to its own log group |
 | `worker` | `sqs:ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` on the queue; read `<env>/apps/worker-*` and the app database user's secret | Same |
 | `migrate` | Read the migration user's secret | Same |
-| `db-bootstrap`, per instance | Read that instance's master secret; `secretsmanager:PutSecretValue` on the database secrets of the services placed on it | Same |
+| `db-bootstrap`, per instance | Read that instance's master secret; `secretsmanager:GetSecretValue` and `PutSecretValue` on the database secrets of the services placed on it | Same |
 | Ops jobs | Read the ops user's secret; more per job | Same |
 
 Each task reads its own secrets at start with its task role
@@ -326,29 +326,41 @@ Dependabot opens a PR for each new version, and it is reviewed with its plan:
 
 From an empty AWS organization:
 
-1. In the management account, signed in as root with MFA: create the
-   organization and the staging and prod accounts with Terraform, and turn on
-   centralized root access. Organizations creates
-   `OrganizationAccountAccessRole` in each member account; use it for the
-   first applies there.
-2. In the console: turn on the organization instance of IAM Identity Center
-   in `ap-southeast-1`. AWS has no API for this step. Then create permission
-   sets and assignments in Terraform, and use SSO from here on.
-3. Delete `OrganizationAccountAccessRole` from each member account once the
-   SSO admin permission set works. It is a standing admin path otherwise.
-4. Create each account's state bucket with a small bootstrap root, then move
-   that root's state into the bucket.
-5. Apply each account's cell: network, ALB, ACM, ECR, ECS cluster and
-   services at zero tasks, roles, queue, database, alarms. Then apply the
-   `cloudflare-zone` root.
-6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`
-   and `prod-ops` environments with their branch policies; each role's ARN as
-   an environment variable, from the apply's outputs; the `main` ruleset and
+1. In the management account, signed in as root with MFA: create its state
+   bucket with the `bootstrap` root, then move that root's state into the
+   bucket (see [Build](build.md#terraform)).
+2. Still there: create the organization and the staging and prod accounts
+   with the `management` root, and turn on centralized root access.
+   Organizations creates `OrganizationAccountAccessRole` in each member
+   account; use it for the first applies there.
+3. In the console: turn on the organization instance of IAM Identity Center
+   in `ap-southeast-1`. AWS has no API for this step. Then apply the
+   `identity` root for groups, permission sets and assignments, and use SSO
+   from here on.
+4. Create the staging and prod state buckets with the `bootstrap` root, the
+   same way as in step 1. Then delete `OrganizationAccountAccessRole` from
+   each member account once the SSO admin permission set works. It is a
+   standing admin path otherwise.
+5. Apply each account's cell, in three roots and in this order: `platform`
+   (network, ALBs, ACM, ECS cluster, CI roles), then `data` for each
+   database instance (RDS and its `db-bootstrap` roles), then `service` for
+   each service (its ECR repository, the service at zero tasks, roles,
+   routes, queues, alarms). Then apply the
+   `cloudflare-zone` root, whose state lives in the management account.
+6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`,
+   `prod-ops`, `staging-plan` and `prod-plan` environments with their branch
+   policies; each role's ARN as an environment variable, from the apply's
+   outputs; `INTERNAL_DOMAIN` on `staging` and `production`; the fork's
+   values and a zone-read `CLOUDFLARE_API_TOKEN` on the two plan
+   environments, for the drift check; the `main` ruleset and
    CODEOWNERS; the org's immutable subject claims; run log retention.
-7. Merge to `main`. The deploy registers the task definitions, then stops at
-   the migration step, because no database users exist yet.
-8. Run each instance's `db-bootstrap` ops job in each environment, then
-   re-run the deploy.
+7. In each environment, run the `build` workflow for the `db-bootstrap` image
+   with a deploy, which registers its task definitions. Then run each
+   instance's `db-bootstrap` ops job, which creates the database users.
+8. Put a value into each `<env>/apps/<svc>-N` secret, `{}` if the service
+   needs none. Terraform creates them empty, and a service won't start
+   while one has no value.
+9. Build and deploy `orders` and `billing`.
 
 ## Missing pieces
 

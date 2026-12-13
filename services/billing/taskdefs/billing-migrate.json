@@ -1,0 +1,32 @@
+{
+  "family": "{{.Env}}-billing-migrate",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX" },
+  "cpu": "{{.CPU}}",
+  "memory": "{{.Memory}}",
+  "executionRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-exec/{{.Env}}-billing-exec",
+  "taskRoleArn": "arn:aws:iam::{{.AccountID}}:role/cell-tasks/{{.Env}}-billing-migrate-task",
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "image": "{{.Image}}",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "command": ["migrate"],
+      "environment": [
+        { "name": "APP_ENV", "value": "{{.Env}}" },
+        { "name": "DB_SECRET_ID", "value": "{{.Env}}/db/billing/migration" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/{{.Env}}-billing-migrate",
+          "awslogs-region": "{{.Region}}",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ],
+  "tags": [{ "key": "cell:security-group", "value": "{{.Env}}-billing" }]
+}

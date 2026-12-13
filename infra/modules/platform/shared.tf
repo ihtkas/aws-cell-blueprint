@@ -1,0 +1,43 @@
+locals {
+  tags = {
+    for c in ["network", "edge", "cluster", "ci"] : c => { "cell:service" = "shared", "cell:component" = c }
+  }
+}
+
+resource "aws_ecs_cluster" "this" {
+  tags = local.tags.cluster
+  name = "${var.env}-cell"
+}
+
+resource "aws_sns_topic" "alerts" {
+  tags = local.tags.cluster
+  name = "${var.env}-alerts"
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+resource "aws_ecr_repository" "db_bootstrap" {
+  tags                 = local.tags.cluster
+  name                 = "${var.env}-db-bootstrap"
+  image_tag_mutability = "IMMUTABLE"
+}
+
+resource "aws_ecr_lifecycle_policy" "db_bootstrap" {
+  repository = aws_ecr_repository.db_bootstrap.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Keep the newest 50 images"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 50
+      }
+      action = { type = "expire" }
+    }]
+  })
+}

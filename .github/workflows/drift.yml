@@ -1,0 +1,76 @@
+name: drift
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  stacks:
+    runs-on: ubuntu-24.04
+    outputs:
+      stacks: ${{ steps.stacks.outputs.stacks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - id: stacks
+        run: |
+          stacks="$(go run ./cmd/cellctl stacks)"
+          {
+            echo "stacks<<EOF"
+            echo "${stacks}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: stacks
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.stacks.outputs.stacks) }}
+    environment: ${{ matrix.env }}-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_service: ${{ matrix.service }}
+      TF_VAR_instance: ${{ matrix.instance }}
+      TF_VAR_account_id: ${{ vars.ACCOUNT_ID }}
+      TF_VAR_public_hostname: ${{ vars.PUBLIC_HOSTNAME }}
+      TF_VAR_internal_domain: ${{ vars.INTERNAL_DOMAIN }}
+      TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+      TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+      TF_VAR_github_owner: ${{ vars.REPO_OWNER }}
+      TF_VAR_github_owner_id: ${{ vars.REPO_OWNER_ID }}
+      TF_VAR_github_repo: ${{ vars.REPO_NAME }}
+      TF_VAR_github_repo_id: ${{ vars.REPO_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.7
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: ap-southeast-1
+      - env:
+          ROOT: ${{ matrix.root }}
+          KEY: ${{ matrix.key }}
+        run: terraform -chdir="infra/cell/${ROOT}" init -input=false -backend-config="bucket=${TF_VAR_account_id}-tfstate" -backend-config="key=${KEY}"
+      # The plan names accounts, ARNs and domains, and Actions logs in a public repo are public.
+      # Only the platform root uses the Cloudflare provider.
+      - env:
+          ROOT: ${{ matrix.root }}
+          ENV: ${{ matrix.env }}
+          CLOUDFLARE_API_TOKEN: ${{ matrix.root == 'platform' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+        run: terraform -chdir="infra/cell/${ROOT}" plan -detailed-exitcode -lock=false -input=false -var-file="envs/${ENV}.tfvars" > /dev/null

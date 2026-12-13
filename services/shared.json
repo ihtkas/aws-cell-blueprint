@@ -1,0 +1,13 @@
+{
+  "db_instances": {
+    "main": {
+      "envs": {
+        "staging": { "instance_class": "db.t4g.micro", "allocated_storage": 20 },
+        "prod": { "instance_class": "db.t4g.small", "allocated_storage": 20 }
+      }
+    }
+  },
+  "queues": {
+    "billing-events": { "consumer": "billing", "producers": ["orders"], "visibility_timeout": 60 }
+  }
+}

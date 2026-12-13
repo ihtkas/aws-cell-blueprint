@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: terraform
+    directories:
+      - /infra/bootstrap
+      - /infra/management
+      - /infra/identity
+      - /infra/cloudflare-zone
+      - /infra/cell/platform
+      - /infra/cell/data
+      - /infra/cell/service
+    schedule:
+      interval: weekly

@@ -30,32 +30,17 @@ settings each module applies; this doc describes how they combine.
 
 | Module | Creates, per instance | Takes |
 |---|---|---|
-| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops and `migrate` task roles; empty secrets for its database users | Name, CPU and memory, container port, public routes, callers allowed, queues it sends to, number of secret parts, which instance holds its database |
+| `service` | ECR repository; task and execution roles; security group; log group; ECS service at zero tasks; ops and `migrate` task roles; empty secrets for its database users | Name, CPU and memory, container port, public routes, callers allowed, number of secret parts, which instance holds its database |
 | `db-instance` | RDS instance, parameter group, KMS key, subnet group, security group, Postgres log export, `db-bootstrap` task role | Instance class, storage; the services placed on it come from their own values |
 | `queue` | SQS queue and DLQ, queue policy, DLQ alarm | Consumer service, producer services, visibility timeout |
 | `internal-routes` | Listener rule, target group and private DNS record on the shared internal ALB | Service, callers allowed |
 | `public-routes` | Listener rules and target groups on the cell's one public ALB | Service, hostnames or paths |
 
-Each environment's root holds the list and calls the modules with
-`for_each`:
-
-```hcl
-services = {
-  orders  = { cpu = 512, memory = 1024, port = 8080,
-              public_paths = ["/orders/*"], callers = ["billing"],
-              sends_to = ["billing-events"],
-              db_instance = "main" }
-  billing = { cpu = 256, memory = 512, port = 8080, db_instance = "main" }
-}
-
-db_instances = {
-  main = { instance_class = "db.t4g.small" }
-}
-
-queues = {
-  billing-events = { consumer = "billing", producers = ["orders"] }
-}
-```
+The list is a catalog in the repo: one `services/<svc>/service.json` per
+service, owned by its team, and `services/shared.json` for the shared
+database instances and queues. Terraform and the deploy tool both read it,
+so adding a service is one new directory. Per-environment sizes sit in each
+entry under `envs`. See [build](build.md#catalog) for the format.
 
 Modules take only the values a service needs today. A new setting is added to
 a module when a service needs it, not before.
@@ -102,7 +87,9 @@ What sharing costs:
 
 ## Queues
 
-One SQS standard queue per consumer, each with its own DLQ. The consumer's
+One SQS standard queue per consumer, each with its own DLQ. The queue's
+values list its producers, so the consumer, which owns the queue, declares
+who may send to it. The consumer's
 task role may receive, delete and change visibility on it; each listed
 producer's task role may only send. One service can consume several queues,
 each listed separately.
@@ -212,7 +199,7 @@ the repo. The build and deploy workflows take a service name; a change builds
 and deploys only the services it touches, or the ones someone picks. See
 [CI/CD](ci-cd.md#r4-to-r6-deploys-from-github-hosted-runners).
 
-A repository per service keeps each service's images, scan findings, access
+A repository per service keeps each service's images, access
 and lifecycle policy separate. The `service` module sets the lifecycle
 policy, with a count per environment in the service's values:
 
