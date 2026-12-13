@@ -60,7 +60,8 @@ How the lock works:
 | `gha-deploy-prod` | Prod | production (main only) | The same as staging, scoped to prod |
 | `gha-ops-staging` | Staging | staging-ops | Same rights as `gha-ops-prod`, scoped to the staging cluster |
 | `gha-ops-prod` | Prod | prod-ops (main only) | `ecs:RunTask` on the ops task definition family, limited to the prod cluster; `ecs:TagResource` with `ecs:CreateAction` = `RunTask`, because RunTask with tags needs it; `DescribeTasks`; PassRole on the ops roles. The workflow prints where the task logs are; reading them needs SSO |
-| `gha-tf-plan` / `gha-tf-apply` | Each | pull request / infra | Read-only plus state read for plan; apply rights for apply. Phase 1, when Terraform applies only from CI |
+| `gha-plan-staging` / `gha-plan-prod` | Each | staging-plan / prod-plan | `ReadOnlyAccess` and read on the state bucket, for the daily drift check. The plan output stays out of the log; reading it needs SSO |
+| `gha-tf-apply` | Each | infra | Apply rights. Phase 1, when Terraform applies only from CI |
 
 PassRole is the sensitive right. A role that can register task definitions can
 run any image with the task role's permissions. Scope PassRole to named roles

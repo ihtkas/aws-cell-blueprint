@@ -344,9 +344,12 @@ From an empty AWS organization:
 5. Apply each account's cell: network, ALB, ACM, ECR, ECS cluster and
    services at zero tasks, roles, queue, database, alarms. Then apply the
    `cloudflare-zone` root, whose state lives in the management account.
-6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`
-   and `prod-ops` environments with their branch policies; each role's ARN as
-   an environment variable, from the apply's outputs; the `main` ruleset and
+6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`,
+   `prod-ops`, `staging-plan` and `prod-plan` environments with their branch
+   policies; each role's ARN as an environment variable, from the apply's
+   outputs; `INTERNAL_DOMAIN` on `staging` and `production`; the fork's
+   values and a zone-read `CLOUDFLARE_API_TOKEN` on the two plan
+   environments, for the drift check; the `main` ruleset and
    CODEOWNERS; the org's immutable subject claims; run log retention.
 7. In each environment, run the `build` workflow for the `db-bootstrap` image
    with a deploy, which registers its task definitions. Then run each
