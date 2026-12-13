@@ -19,8 +19,11 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-// service is services/<svc>/service.json. cellctl reads only db_instance and
-// envs; the other fields are declared so that strict decoding accepts them.
+// cellEnvs are the environments every service and instance must define.
+var cellEnvs = []string{"staging", "prod"}
+
+// service is services/<svc>/service.json. cellctl doesn't read port and
+// secret_parts; they are declared so that strict decoding accepts them.
 type service struct {
 	Port        int                   `json:"port"`
 	Priority    int                   `json:"priority"`
@@ -38,20 +41,45 @@ type serviceEnv struct {
 	DesiredCount *int32 `json:"desired_count"`
 }
 
-// shared is services/shared.json. cellctl reads only the instance names and
-// which environments they exist in.
+// envError reports what envs.<env> lacks, or nil.
+func (s service) envError(env string) error {
+	e, ok := s.Envs[env]
+	if !ok {
+		return fmt.Errorf("no envs.%s", env)
+	}
+	if e.CPU == 0 || e.Memory == 0 || e.DesiredCount == nil {
+		return fmt.Errorf("envs.%s needs cpu, memory and desired_count", env)
+	}
+	return nil
+}
+
+// shared is services/shared.json.
 type shared struct {
-	DBInstances map[string]struct {
-		Envs map[string]struct {
-			InstanceClass    string `json:"instance_class"`
-			AllocatedStorage int    `json:"allocated_storage"`
-		} `json:"envs"`
-	} `json:"db_instances"`
-	Queues map[string]struct {
+	DBInstances map[string]dbInstance `json:"db_instances"`
+	Queues      map[string]struct {
 		Consumer          string   `json:"consumer"`
 		Producers         []string `json:"producers"`
 		VisibilityTimeout int      `json:"visibility_timeout"`
 	} `json:"queues"`
+}
+
+type dbInstance struct {
+	Envs map[string]struct {
+		InstanceClass    string `json:"instance_class"`
+		AllocatedStorage int    `json:"allocated_storage"`
+	} `json:"envs"`
+}
+
+// envError reports what envs.<env> lacks, or nil.
+func (d dbInstance) envError(env string) error {
+	e, ok := d.Envs[env]
+	if !ok {
+		return fmt.Errorf("no envs.%s", env)
+	}
+	if e.InstanceClass == "" || e.AllocatedStorage == 0 {
+		return fmt.Errorf("envs.%s needs instance_class and allocated_storage", env)
+	}
+	return nil
 }
 
 type templateData struct {
@@ -88,13 +116,10 @@ func planDeploy(root, image string, data templateData) (deployPlan, error) {
 	if err := readJSON(path, &svc); err != nil {
 		return deployPlan{}, err
 	}
-	e, ok := svc.Envs[data.Env]
-	if !ok {
-		return deployPlan{}, fmt.Errorf("%s: no envs.%s", path, data.Env)
+	if err := svc.envError(data.Env); err != nil {
+		return deployPlan{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if e.CPU == 0 || e.Memory == 0 || e.DesiredCount == nil {
-		return deployPlan{}, fmt.Errorf("%s: envs.%s needs cpu, memory and desired_count", path, data.Env)
-	}
+	e := svc.Envs[data.Env]
 	data.CPU, data.Memory = strconv.Itoa(e.CPU), strconv.Itoa(e.Memory)
 
 	paths, err := filepath.Glob(filepath.Join(root, image, "taskdefs", "*.json"))
@@ -131,8 +156,8 @@ func planDBBootstrap(root string, data templateData) (deployPlan, error) {
 	}
 	var p deployPlan
 	for _, inst := range slices.Sorted(maps.Keys(sh.DBInstances)) {
-		if _, ok := sh.DBInstances[inst].Envs[data.Env]; !ok {
-			return deployPlan{}, fmt.Errorf("%s: no db_instances.%s.envs.%s", sharedPath, inst, data.Env)
+		if err := sh.DBInstances[inst].envError(data.Env); err != nil {
+			return deployPlan{}, fmt.Errorf("%s: db_instances.%s: %w", sharedPath, inst, err)
 		}
 		var on []string
 		for _, name := range slices.Sorted(maps.Keys(services)) {
