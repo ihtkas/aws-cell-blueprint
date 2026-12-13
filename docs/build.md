@@ -18,33 +18,44 @@ internal/secrets/             merges a service's JSON secret parts
 internal/s2s/                 caller identity between services
 internal/pg/                  Postgres connection from a database user secret
 internal/migrate/             runs embedded SQL migrations
-deploy/staging.json           per image: families to register, desired count
-deploy/prod.json
-deploy/taskdefs/<family>.json task definition templates
+services/<svc>/service.json   one service: routing, callers, database, per-env sizes
+services/<svc>/taskdefs/      its task definition templates, one per family
+services/shared.json          shared resources: database instances, queues
+services/db-bootstrap/taskdef.json  the db-bootstrap template, one family per instance
 infra/bootstrap/              state bucket, applied once per account
 infra/management/             organization, member accounts, root access
 infra/identity/               Identity Center groups and permission sets
 infra/cloudflare-zone/        zone-wide Cloudflare settings
-infra/envs/staging/           staging root: the service, database and queue maps
-infra/envs/prod/              prod root: the same, with prod values
+infra/cell/                   the cell root, applied once per environment
+infra/cell/envs/<env>.tfvars  committed environment choices
 infra/modules/cell/           everything one account's cell shares, and the wiring
 infra/modules/service/
 infra/modules/public-routes/
 infra/modules/internal-routes/
 infra/modules/db-instance/
 infra/modules/queue/
-.github/workflows/            ci, build, deploy, ops-*
+.github/workflows/            ci, build, deploy, drift, ops-*
 .github/dependabot.yml
 .github/CODEOWNERS
 ```
 
-Account-specific values (account IDs, GitHub IDs, the Cloudflare zone, the
-domain, the alert email) go in each root's `terraform.tfvars`, which is
-git-ignored. Each root commits a `terraform.tfvars.example`.
+Values have three homes:
+
+1. Blueprint defaults, in the modules.
+2. Environment choices (VPC CIDR, sizes, ECR retention), committed in
+   `infra/cell/envs/<env>.tfvars` and in the catalog under `services/`.
+3. Fork identity (account IDs, GitHub IDs, the Cloudflare zone, the domains,
+   the alert email), git-ignored: `infra/cell/envs/<env>.local.tfvars` for
+   the cell root, `terraform.tfvars` for the others. Each commits an
+   `.example` file.
 
 ## Names
 
-`<env>` is `staging` or `prod`. `<svc>` is a key of the `services` map.
+`<env>` is `staging` or `prod`. `<svc>` is a directory under `services/`
+holding a `service.json`, and `<instance>` a key of `db_instances` in
+`services/shared.json`. Both match `^[a-z][a-z0-9-]{1,19}$`, so
+`<env>-<svc>-…` names stay within the 32 characters AWS allows for target
+groups and load balancers.
 
 | Thing | Name |
 |---|---|
@@ -78,8 +89,7 @@ compare.
   `terraform providers lock -platform=darwin_arm64 -platform=linux_arm64 -platform=linux_amd64`.
 - Region `ap-southeast-1`. Each root's AWS provider sets
   `allowed_account_ids = [var.account_id]` so a root can't be applied to the
-  wrong account, and `default_tags` with `project = "aws-cell-blueprint"` and
-  `env`.
+  wrong account, and `default_tags` (see Tags).
 - State: `backend "s3"` with `region`, `key`, `use_lockfile = true` and
   `encrypt = true` in code; the bucket, `<account-id>-tfstate`, is passed at
   init with `-backend-config=bucket=...`.
@@ -90,34 +100,82 @@ compare.
 | `management` | management | `management.tfstate` |
 | `identity` | management | `identity.tfstate` |
 | `cloudflare-zone` | management | `cloudflare-zone.tfstate` |
-| `envs/staging` | staging | `cell.tfstate` |
-| `envs/prod` | prod | `cell.tfstate` |
+| `cell` | staging, prod | `cell.tfstate` |
+
+Checks and guards:
+
+- `modules/cell` validates at plan time that callers, queue producers and
+  consumers, and `db_instance` name things that exist; that service and
+  instance names match the pattern above; and that priorities are unique.
+- Stateful resources carry `prevent_destroy`: the RDS instance, the KMS keys
+  and the state bucket. RDS also has `deletion_protection` and takes a final
+  snapshot. KMS keys have a 30-day deletion window.
+- The `management` root holds a monthly budget per member account and a
+  Cost Anomaly Detection monitor, both alerting the alert email.
+- `infra/cell/tests/plan.tftest.hcl` plans the whole cell for both
+  environments against mock providers.
 
 The first apply of `bootstrap` in an account runs before its bucket exists.
 A git-ignored `local_override.tf` holding `terraform { backend "local" {} }`
 makes that run use local state; delete it, then
 `terraform init -migrate-state -backend-config=bucket=<account-id>-tfstate`.
 
-### Environment roots
+### The cell root
 
-Each environment root holds its maps and calls `modules/cell`:
+`infra/cell` is one root, applied once per environment:
 
-```hcl
-module "cell" {
-  source = "../../modules/cell"
-  env    = "staging"
-  # account values from terraform.tfvars
-  services = {
-    orders  = { cpu = 256, memory = 512, port = 8080, priority = 10,
-                public_paths = ["/orders", "/orders/*"], callers = ["billing"],
-                db_instance = "main" }
-    billing = { cpu = 256, memory = 512, port = 8080, db_instance = "main" }
+```
+terraform -chdir=infra/cell init -backend-config=bucket=<account-id>-tfstate
+terraform -chdir=infra/cell apply \
+  -var-file=envs/staging.tfvars -var-file=envs/staging.local.tfvars
+```
+
+`envs/<env>.tfvars` sets `env`, `vpc_cidr` and `ecr_keep_images`. The two
+environments' CIDRs don't overlap (`10.10.0.0/16`, `10.20.0.0/16`), so a
+later peering or VPN can't collide. Subnets are derived from `vpc_cidr` and
+never listed. `allowed_account_ids` stops one environment's files from being
+applied to the other's account.
+
+The root reads the catalog (`services/*/service.json` and
+`services/shared.json`), picks each entry's values for `var.env`, and passes
+the `services`, `db_instances` and `queues` maps to `modules/cell`, so the
+module's inputs don't change with the layout.
+
+## Catalog
+
+`services/<svc>/service.json`:
+
+```json
+{
+  "port": 8080,
+  "priority": 10,
+  "public_paths": ["/orders", "/orders/*"],
+  "callers": ["billing"],
+  "db_instance": "main",
+  "envs": {
+    "staging": { "cpu": 256, "memory": 512, "desired_count": 1 },
+    "prod": { "cpu": 256, "memory": 512, "desired_count": 1 }
   }
-  db_instances = { main = { instance_class = "db.t4g.micro", allocated_storage = 20 } }
-  queues = {
-    billing-events = { consumer = "billing", producers = ["orders"], visibility_timeout = 60 }
+}
+```
+
+`priority`, `public_paths`, `callers`, `db_instance` and `secret_parts`
+(default 1) are optional, as in the `services` input. `desired_count` is the
+service's task count after a deploy.
+
+`services/shared.json`:
+
+```json
+{
+  "db_instances": {
+    "main": { "envs": {
+      "staging": { "instance_class": "db.t4g.micro", "allocated_storage": 20 },
+      "prod": { "instance_class": "db.t4g.small", "allocated_storage": 20 }
+    } }
+  },
+  "queues": {
+    "billing-events": { "consumer": "billing", "producers": ["orders"], "visibility_timeout": 60 }
   }
-  ecr_keep_images = 50
 }
 ```
 
@@ -125,8 +183,39 @@ A queue lists its producers; the consumer owns the queue, so the access is
 declared there and not on the producing service.
 
 `priority` is the listener rule priority, required when a service has
-public paths or callers, and unique per environment. It is explicit because
-a priority computed from the map's order would move when a service is added.
+public paths or callers, and unique across services. It is explicit because
+a priority computed from the order would move when a service is added.
+
+Adding a service is a new `services/<svc>/` directory and its `cmd/<svc>/`.
+CODEOWNERS can name a team per directory.
+
+## Tags
+
+| Tag | Value | Set by |
+|---|---|---|
+| `cell:project` | `aws-cell-blueprint` | provider `default_tags` |
+| `cell:env` | `staging` or `prod` | provider `default_tags`; cellctl |
+| `cell:root` | the root's path under `infra/`, such as `cell` | provider `default_tags` |
+| `cell:service` | `<svc>`, or `shared` | each module; cellctl |
+| `cell:component` | on shared resources: `network`, `edge`, `cluster`, `ci`, `db-<instance>`, `queue-<queue>` | the cell, db-instance and queue modules; cellctl for db-bootstrap |
+
+Every taggable resource a module creates carries `cell:service`, and shared
+ones `cell:component` too. Terraform can't set `default_tags` per module, so
+the modules set these on each resource. ECS services set
+`propagate_tags = "SERVICE"` and `enable_ecs_managed_tags = true`; cellctl
+tags each task definition it registers with `cell:env`, `cell:service` and,
+for db-bootstrap, `cell:component`, and runs tasks with
+`propagateTags = TASK_DEFINITION`, so Fargate cost carries the service.
+
+The `management` root activates `cell:env`, `cell:service` and
+`cell:component` as cost allocation tags. AWS accepts that only after it has
+seen the keys on a resource, so it is applied after the first cell apply.
+An Organizations tag policy on the root reports resources missing them; it
+denies nothing.
+
+No tag lists the services on a shared resource: Cost Explorer can't group
+by a list, and the value would go stale. Which services share an instance is
+in `services/*/service.json`.
 
 ### `modules/cell` inputs
 
@@ -236,29 +325,25 @@ STS endpoint, and accepts the call if the role in the returned ARN is
 `<env>-<caller>-task` in its own account, the caller is in `S2S_CALLERS`, and
 the signed callee is itself.
 
-## Deploy files and templates
+## Templates
 
-`deploy/<env>.json`:
+`services/<svc>/taskdefs/<family>.json` and
+`services/db-bootstrap/taskdef.json` are `RegisterTaskDefinition` inputs in
+Go `text/template` syntax, with:
 
-```json
-{
-  "vars": { "InternalDomain": "internal.example.com" },
-  "images": {
-    "orders": { "families": ["orders", "orders-migrate", "orders-ops"], "desired_count": 1 },
-    "billing": { "families": ["billing", "billing-migrate"], "desired_count": 1 },
-    "db-bootstrap": { "families": ["db-bootstrap-main"] }
-  }
-}
-```
+| Field | Value |
+|---|---|
+| `{{.Env}}`, `{{.AccountID}}`, `{{.Region}}` | |
+| `{{.Image}}` | repository URI with `@sha256:` digest |
+| `{{.CPU}}`, `{{.Memory}}` | the service's sizes for the environment |
+| `{{.InternalDomain}}` | from the `INTERNAL_DOMAIN` environment variable |
+| `{{.Instance}}`, `{{.Services}}` | db-bootstrap only: the instance key, and the comma-separated services placed on it |
 
-A fork edits `InternalDomain` to match its `internal_domain` in
-`terraform.tfvars`. It is the private zone's name, so committing it is safe.
-
-`deploy/taskdefs/<family>.json` is a `RegisterTaskDefinition` input in Go
-`text/template` syntax, with `{{.Env}}`, `{{.AccountID}}`, `{{.Region}}`,
-`{{.Image}}` (repository URI with `@sha256:` digest) and `{{.Vars.<Name>}}`.
-The family becomes `<env>-<family>`. Each template carries the tag
-`cell:security-group`, naming the group its tasks run in.
+A service's families are its template files: `<svc>` is the service,
+`<svc>-migrate` runs before it, any other is an ops job. db-bootstrap has
+one family per instance, `db-bootstrap-<instance>`. A family registers as
+`<env>-<family>`. Each template carries the tag `cell:security-group`,
+naming the group its tasks run in.
 
 ## cellctl
 
@@ -269,14 +354,14 @@ The workflows' only logic. It reads the account from STS and the region from
   `<E>-<I>:<T>` to finish and fails on any critical finding. Prints the
   digest.
 - `cellctl deploy --env E --image I --tag T`: checks the scan again, renders
-  and registers every family listed for `I` in `deploy/E.json`, runs
-  `<I>-migrate` if listed and fails unless it exits 0, then, if a desired
-  count is set, updates service `I` and polls its new deployment until
+  and registers every family of `I` (see Templates), runs `<I>-migrate` if
+  it has one and fails unless it exits 0, then, for a service, updates
+  service `I` to its `desired_count` and polls its new deployment until
   `rolloutState` is `COMPLETED`, failing on `FAILED` or a timeout.
 - `cellctl ops-run --env E --family F [--job J]`: runs the latest revision
   of `<E>-<F>` in the private subnets with the template's security group,
   no public IP, `startedBy` the GitHub run ID, and tags for the commit, the
-  actor and the image digest. With `--job`, the command is
+  actor and the image digest, and `propagateTags = TASK_DEFINITION`. With `--job`, the command is
   `ops J --key=value ...` from the JSON object in `OPS_INPUTS` (the
   workflow's `toJSON(inputs)`), without the `environment` key, keys sorted.
   Waits for the task to stop and fails unless the container exited 0.
@@ -292,6 +377,17 @@ themselves: workflow logs in a public repo are public.
 | `build.yml` | `workflow_dispatch` (image), optional deploy after | `production` on main, else `staging` | `BUILD_PUSH_ROLE_ARN`, plus `PUSH_PROD_ROLE_ARN` on production |
 | `deploy.yml` | `workflow_dispatch` and `workflow_call` (image, tag, env) | `staging` or `production` | `DEPLOY_ROLE_ARN` |
 | `ops-<job>.yml` | `workflow_dispatch` | `staging-ops` or `prod-ops` | `OPS_ROLE_ARN` |
+| `drift.yml` | daily schedule, `workflow_dispatch` | `staging-plan` and `prod-plan` | `PLAN_ROLE_ARN` |
+
+`deploy.yml` passes the `INTERNAL_DOMAIN` environment variable to cellctl.
+`drift.yml` runs `terraform plan -detailed-exitcode -lock=false` on the cell
+root for each environment and fails on drift. The plan itself goes nowhere:
+it names accounts, ARNs and domains, and workflow logs in a public repo are
+public. Reading it needs SSO. The fork identity values come from the
+environment's variables as `TF_VAR_*`, and the Cloudflare token from its
+`CLOUDFLARE_API_TOKEN` secret, with read access to the zone. The plan role,
+`gha-plan-<env>`, has `ReadOnlyAccess` and read access to the state
+bucket.
 
 Inputs reach scripts only through `env:`, never as `${{ inputs.* }}` inside
 `run:`. Actions are pinned to commit SHAs.

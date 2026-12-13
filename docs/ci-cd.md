@@ -77,9 +77,9 @@ staging deploy.
 
 Terraform creates the services, but CI owns the task definitions: it
 registers each revision from templates in the repo, for example
-`deploy/taskdefs/api.json`, filling in the image digest and `APP_ENV`. Each
-service's desired count sits in a deploy file beside them, so it is reviewed
-like code and set by the same `UpdateService` call.
+`services/orders/taskdefs/orders.json`, filling in the image digest and
+`APP_ENV`. Each service's desired count sits in its `service.json` beside
+them, so it is reviewed like code and set by the same `UpdateService` call.
 
 Build and deploy are separate workflows, and either can run by hand
 (`workflow_dispatch`) or on a trigger:
