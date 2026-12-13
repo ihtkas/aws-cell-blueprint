@@ -1,16 +1,16 @@
 variable "env" {
   type = string
-}
-
-variable "vpc_cidr" {
-  type = string
-}
-
-variable "ecr_keep_images" {
-  type = number
+  validation {
+    condition     = contains(["staging", "prod"], var.env)
+    error_message = "env must be staging or prod."
+  }
 }
 
 variable "account_id" {
+  type = string
+}
+
+variable "vpc_cidr" {
   type = string
 }
 

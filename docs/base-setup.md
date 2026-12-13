@@ -341,8 +341,11 @@ From an empty AWS organization:
    same way as in step 1. Then delete `OrganizationAccountAccessRole` from
    each member account once the SSO admin permission set works. It is a
    standing admin path otherwise.
-5. Apply each account's cell: network, ALB, ACM, ECR, ECS cluster and
-   services at zero tasks, roles, queue, database, alarms. Then apply the
+5. Apply each account's cell, in three roots and in this order: `platform`
+   (network, ALBs, ACM, ECS cluster, CI roles), then `data` for each
+   database instance (RDS and its `db-bootstrap` roles), then `service` for
+   each service (its ECR repository, the service at zero tasks, roles,
+   routes, queues, alarms). Then apply the
    `cloudflare-zone` root, whose state lives in the management account.
 6. In GitHub settings, by hand: the `staging`, `staging-ops`, `production`,
    `prod-ops`, `staging-plan` and `prod-plan` environments with their branch

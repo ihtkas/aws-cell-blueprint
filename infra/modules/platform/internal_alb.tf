@@ -1,21 +1,7 @@
-locals {
-  calling_services = toset(flatten([for s in var.services : s.callers]))
-}
-
 resource "aws_security_group" "internal_alb" {
   name   = "${var.env}-internal-alb"
   vpc_id = aws_vpc.this.id
   tags   = merge(local.tags.edge, { Name = "${var.env}-internal-alb" })
-}
-
-resource "aws_vpc_security_group_ingress_rule" "internal_alb_from_callers" {
-  for_each                     = local.calling_services
-  tags                         = local.tags.edge
-  security_group_id            = aws_security_group.internal_alb.id
-  referenced_security_group_id = module.service[each.key].security_group_id
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
 }
 
 resource "aws_lb" "internal" {

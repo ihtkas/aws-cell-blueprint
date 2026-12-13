@@ -21,7 +21,6 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 }
 
 resource "aws_ecr_repository" "db_bootstrap" {
-  count                = length(var.db_instances) > 0 ? 1 : 0
   tags                 = local.tags.cluster
   name                 = "${var.env}-db-bootstrap"
   image_tag_mutability = "IMMUTABLE"
@@ -32,16 +31,15 @@ resource "aws_ecr_repository" "db_bootstrap" {
 }
 
 resource "aws_ecr_lifecycle_policy" "db_bootstrap" {
-  count      = length(aws_ecr_repository.db_bootstrap)
-  repository = aws_ecr_repository.db_bootstrap[0].name
+  repository = aws_ecr_repository.db_bootstrap.name
   policy = jsonencode({
     rules = [{
       rulePriority = 1
-      description  = "Keep the newest ${var.ecr_keep_images} images"
+      description  = "Keep the newest 50 images"
       selection = {
         tagStatus   = "any"
         countType   = "imageCountMoreThan"
-        countNumber = var.ecr_keep_images
+        countNumber = 50
       }
       action = { type = "expire" }
     }]

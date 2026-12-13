@@ -86,21 +86,6 @@ resource "aws_iam_role_policy" "consume" {
   policy = data.aws_iam_policy_document.consume.json
 }
 
-data "aws_iam_policy_document" "send" {
-  statement {
-    actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.main.arn]
-  }
-}
-
-resource "aws_iam_role_policy" "send" {
-  for_each = toset(var.producer_task_role_names)
-
-  name   = "sqs-${local.queue}-send"
-  role   = each.value
-  policy = data.aws_iam_policy_document.send.json
-}
-
 resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   tags                = local.tags
   alarm_name          = "${local.queue}-dlq-not-empty"

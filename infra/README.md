@@ -57,23 +57,47 @@ Repeat step 1 in each member account, through `OrganizationAccountAccessRole`
 or the `CellAdmin` permission set. Once `CellAdmin` works, delete
 `OrganizationAccountAccessRole` from each member account.
 
-## 6. `cell` in staging and prod, then `cloudflare-zone`
+## 6. The cell in staging and prod, then `cloudflare-zone`
 
-`cell` is one root, applied once per environment in its account. Its values
-are the committed `envs/<env>.tfvars`, the service catalog under `services/`,
-and a git-ignored `envs/<env>.local.tfvars`; copy
-`envs/<env>.local.tfvars.example` and fill it in. Set `CLOUDFLARE_API_TOKEN`
-to a token that can edit DNS in the zone: each environment creates its ACM
-validation records and its public hostname.
+A cell is three roots under `infra/cell/`, each applied in the
+environment's account: `platform` once, `data` once per database instance,
+and `service` once per service. Their values are the committed
+`envs/<env>.tfvars`, the service catalog under `services/`, and a
+git-ignored `envs/<env>.local.tfvars` holding that root's identity values;
+copy `envs/<env>.local.tfvars.example` and fill it in. Each state's key is
+in `docs/build.md`; data and service pass theirs at init.
+
+Apply `platform` first. Set `CLOUDFLARE_API_TOKEN` to a token that can edit
+DNS in the zone: each environment creates its ACM validation records and
+its public hostname.
 
 ```sh
-terraform -chdir=infra/cell init -reconfigure -backend-config=bucket=<account-id>-tfstate
-terraform -chdir=infra/cell apply \
+terraform -chdir=infra/cell/platform init -reconfigure \
+  -backend-config=bucket=<account-id>-tfstate
+terraform -chdir=infra/cell/platform apply \
+  -var-file=envs/staging.tfvars -var-file=envs/staging.local.tfvars
+```
+
+Then each instance in `services/shared.json`, such as `main`:
+
+```sh
+terraform -chdir=infra/cell/data init -reconfigure \
+  -backend-config=bucket=<account-id>-tfstate -backend-config=key=data/main.tfstate
+terraform -chdir=infra/cell/data apply -var=instance=main \
+  -var-file=envs/staging.tfvars -var-file=envs/staging.local.tfvars
+```
+
+Then each service under `services/`, in any order, such as `orders`:
+
+```sh
+terraform -chdir=infra/cell/service init -reconfigure \
+  -backend-config=bucket=<account-id>-tfstate -backend-config=key=service/orders.tfstate
+terraform -chdir=infra/cell/service apply -var=service=orders \
   -var-file=envs/staging.tfvars -var-file=envs/staging.local.tfvars
 ```
 
 Then the same with `prod` in the prod account. `-reconfigure` matters when
-one checkout switches between the two accounts' buckets.
+one checkout switches between buckets or keys.
 
 Then apply `cloudflare-zone` with the management account's bucket and
 `CLOUDFLARE_API_TOKEN` set to the zone-scoped token.
@@ -87,14 +111,15 @@ apply again later.
 
 ## Drift checks
 
-`.github/workflows/drift.yml` plans the cell root daily for each environment
-and fails on drift. It needs two GitHub environments, `staging-plan` and
-`prod-plan`, each with:
+`.github/workflows/drift.yml` plans every cell state daily, as listed by
+`cellctl stacks`, and fails on drift. It needs two GitHub environments,
+`staging-plan` and `prod-plan`, each with:
 
-- variable `PLAN_ROLE_ARN`: the `gha-plan-<env>` ARN from the cell's
+- variable `PLAN_ROLE_ARN`: the `gha-plan-<env>` ARN from the platform's
   `github_role_arns` output;
 - variables `ACCOUNT_ID`, `PUBLIC_HOSTNAME`, `INTERNAL_DOMAIN`,
   `CLOUDFLARE_ZONE_ID`, `ALERT_EMAIL`, `REPO_OWNER`, `REPO_OWNER_ID`,
   `REPO_NAME` and `REPO_ID`: the values in that environment's
-  `envs/<env>.local.tfvars` (GitHub reserves the `GITHUB_` prefix);
-- secret `CLOUDFLARE_API_TOKEN`: a token with read access to the zone.
+  `envs/<env>.local.tfvars` files (GitHub reserves the `GITHUB_` prefix);
+- secret `CLOUDFLARE_API_TOKEN`: a token with read access to the zone, used
+  only by the platform plans.

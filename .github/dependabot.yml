@@ -18,6 +18,8 @@ updates:
       - /infra/management
       - /infra/identity
       - /infra/cloudflare-zone
-      - /infra/cell
+      - /infra/cell/platform
+      - /infra/cell/data
+      - /infra/cell/service
     schedule:
       interval: weekly
