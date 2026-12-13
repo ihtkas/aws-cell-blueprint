@@ -26,9 +26,11 @@ infra/bootstrap/              state bucket, applied once per account
 infra/management/             organization, member accounts, root access
 infra/identity/               Identity Center groups and permission sets
 infra/cloudflare-zone/        zone-wide Cloudflare settings
-infra/cell/                   the cell root, applied once per environment
-infra/cell/envs/<env>.tfvars  committed environment choices
-infra/modules/cell/           everything one account's cell shares, and the wiring
+infra/cell/platform/          what the cell shares: network, ALBs, cluster, CI roles
+infra/cell/data/              one database instance per state
+infra/cell/service/           one service per state: its resources, routes, queues
+infra/cell/<root>/envs/       per environment: committed <env>.tfvars, git-ignored <env>.local.tfvars
+infra/modules/platform/       the platform's resources
 infra/modules/service/
 infra/modules/public-routes/
 infra/modules/internal-routes/
@@ -43,10 +45,10 @@ Values have three homes:
 
 1. Blueprint defaults, in the modules.
 2. Environment choices (VPC CIDR, sizes, ECR retention), committed in
-   `infra/cell/envs/<env>.tfvars` and in the catalog under `services/`.
+   `infra/cell/<root>/envs/<env>.tfvars` and in the catalog under `services/`.
 3. Fork identity (account IDs, GitHub IDs, the Cloudflare zone, the domains,
-   the alert email), git-ignored: `infra/cell/envs/<env>.local.tfvars` for
-   the cell root, `terraform.tfvars` for the others. Each commits an
+   the alert email), git-ignored: `infra/cell/<root>/envs/<env>.local.tfvars`
+   for the cell roots, each holding only that root's variables, `terraform.tfvars` for the others. Each commits an
    `.example` file.
 
 ## Names
@@ -100,46 +102,82 @@ compare.
 | `management` | management | `management.tfstate` |
 | `identity` | management | `identity.tfstate` |
 | `cloudflare-zone` | management | `cloudflare-zone.tfstate` |
-| `cell` | staging, prod | `cell.tfstate` |
+| `cell/platform` | staging, prod | `platform.tfstate` |
+| `cell/data` | staging, prod | `data/<instance>.tfstate` |
+| `cell/service` | staging, prod | `service/<svc>.tfstate` |
 
 Checks and guards:
 
-- `modules/cell` validates at plan time that callers, queue producers and
-  consumers, and `db_instance` name things that exist; that service and
-  instance names match the pattern above; and that priorities are unique.
+- `cellctl check-catalog` validates the whole catalog in CI: names match the
+  pattern above, every environment is present with its sizes, callers, queue
+  producers and consumers, and `db_instance` name things that exist, and
+  priorities are unique. No single state sees the whole cell, so these
+  checks live in Go.
 - Stateful resources carry `prevent_destroy`: the RDS instance, the KMS keys
   and the state bucket. RDS also has `deletion_protection` and takes a final
   snapshot. KMS keys have a 30-day deletion window.
 - The `management` root holds a monthly budget per member account and a
   Cost Anomaly Detection monitor, both alerting the alert email.
-- `infra/cell/tests/plan.tftest.hcl` plans the whole cell for both
-  environments against mock providers.
+- Each cell root has `tests/plan.tftest.hcl`, planning it for both
+  environments against mock providers: the service root for every service
+  in the catalog, the data root for every instance.
 
 The first apply of `bootstrap` in an account runs before its bucket exists.
 A git-ignored `local_override.tf` holding `terraform { backend "local" {} }`
 makes that run use local state; delete it, then
 `terraform init -migrate-state -backend-config=bucket=<account-id>-tfstate`.
 
-### The cell root
+### The cell roots
 
-`infra/cell` is one root, applied once per environment:
+A cell is three roots, so a change plans only what it touches, two teams
+can apply at once, and a bad edit can't reach the network or another
+service. Each root runs once per environment, and data and service once
+per instance or service, with the state key naming it:
 
 ```
-terraform -chdir=infra/cell init -backend-config=bucket=<account-id>-tfstate
-terraform -chdir=infra/cell apply \
+terraform -chdir=infra/cell/service init \
+  -backend-config=bucket=<account-id>-tfstate -backend-config=key=service/orders.tfstate
+terraform -chdir=infra/cell/service apply -var=service=orders \
   -var-file=envs/staging.tfvars -var-file=envs/staging.local.tfvars
 ```
 
-`envs/<env>.tfvars` sets `env`, `vpc_cidr` and `ecr_keep_images`. The two
-environments' CIDRs don't overlap (`10.10.0.0/16`, `10.20.0.0/16`), so a
-later peering or VPN can't collide. Subnets are derived from `vpc_cidr` and
-never listed. `allowed_account_ids` stops one environment's files from being
+| Root | Variables beyond `env` and identity | Creates |
+|---|---|---|
+| `platform` | `vpc_cidr` | VPC and subnets, NAT, S3 endpoint, both ALBs and their listeners, certificates, Cloudflare records, private zone, cluster, alert topic, the `db-bootstrap` repository, the GitHub OIDC provider and CI roles |
+| `data` | `instance` | the instance through `modules/db-instance`, for the services the catalog places on it |
+| `service` | `service`, `ecr_keep_images` | the service through `modules/service`, its public and internal routes, the queues it consumes, its grants to send to the queues it produces to, and the internal ALB rules for its calls |
+
+Order on a first apply: platform, then each data instance, then the
+services in any order. A service doesn't depend on another service's state:
+a producer is granted `sqs:SendMessage` on the queue's ARN, built from its
+name, in its own state, and the queue's own policy only denies non-TLS
+access.
+
+The roots don't read each other's state. A lower layer's resources are
+found by name or tag with `data` sources:
+
+| Looked up | By |
+|---|---|
+| VPC | tag `Name = <env>-cell` |
+| Private subnets | that VPC and tag `cell:tier = private` |
+| Cluster | name `<env>-cell` |
+| ALBs | names `<env>-public`, `<env>-internal`; their listeners by port 443 |
+| ALB and database security groups | tag `Name`: `<env>-public-alb`, `<env>-internal-alb`, `<env>-db-<instance>` |
+| Private zone | `internal_domain`, private, in the VPC |
+| Alert topic | name `<env>-alerts` |
+
+The VPC CIDRs don't overlap (`10.10.0.0/16`, `10.20.0.0/16`), so a later
+peering or VPN can't collide. Subnets are derived from `vpc_cidr` and never
+listed. `allowed_account_ids` stops one environment's files from being
 applied to the other's account.
 
-The root reads the catalog (`services/*/service.json` and
-`services/shared.json`), picks each entry's values for `var.env`, and passes
-the `services`, `db_instances` and `queues` maps to `modules/cell`, so the
-module's inputs don't change with the layout.
+The data and service roots read the catalog, `services/*/service.json` and
+`services/shared.json`, and pick the values for `var.env`.
+
+`cellctl stacks` prints every state as a JSON array, for workflow matrices:
+`[{"env":"staging","root":"platform","key":"platform.tfstate"},
+{"env":"staging","root":"data","key":"data/main.tfstate","instance":"main"},
+{"env":"staging","root":"service","key":"service/orders.tfstate","service":"orders"}, ...]`.
 
 ## Catalog
 
@@ -195,7 +233,7 @@ CODEOWNERS can name a team per directory.
 |---|---|---|
 | `cell:project` | `aws-cell-blueprint` | provider `default_tags` |
 | `cell:env` | `staging` or `prod` | provider `default_tags`; cellctl |
-| `cell:root` | the root's path under `infra/`, such as `cell` | provider `default_tags` |
+| `cell:root` | the root's path under `infra/`, such as `cell/service` | provider `default_tags` |
 | `cell:service` | `<svc>`, or `shared` | each module; cellctl |
 | `cell:component` | on shared resources: `network`, `edge`, `cluster`, `ci`, `db-<instance>`, `queue-<queue>` | the cell, db-instance and queue modules; cellctl for db-bootstrap |
 
@@ -221,12 +259,11 @@ No tag lists the services on a shared resource: Cost Explorer can't group
 by a list, and the value would go stale. Which services share an instance is
 in `services/*/service.json`.
 
-### `modules/cell` inputs
+### `modules/platform` inputs
 
 `env`, `account_id`, `vpc_cidr`, `public_hostname`, `internal_domain`,
-`cloudflare_zone_id`, `alert_email`, `ecr_keep_images`, `github_owner`,
-`github_owner_id`, `github_repo`, `github_repo_id`, `services`,
-`db_instances`, `queues`.
+`cloudflare_zone_id`, `alert_email`, `github_owner`, `github_owner_id`,
+`github_repo`, `github_repo_id`.
 
 It creates the VPC (two zones; private `/20`s from `cidrsubnet(vpc_cidr, 4, 0..1)`,
 public `/24`s from `cidrsubnet(vpc_cidr, 8, 240..241)`), one NAT gateway with
@@ -234,8 +271,8 @@ an Elastic IP, the S3 gateway endpoint, the Cloudflare prefix list, the public
 ALB with its certificate and Cloudflare records, the internal ALB with its
 wildcard certificate and private zone, the cluster, the SNS alert topic, the
 `db-bootstrap` repository, the GitHub OIDC provider and CI roles
-(`github.tf`, which also outputs `github_role_arns`), and calls the modules
-below with `for_each`.
+(`github.tf`, which also outputs `github_role_arns`). It knows nothing of the
+services.
 
 ### Module interfaces
 
@@ -377,15 +414,15 @@ themselves: workflow logs in a public repo are public.
 
 | File | Trigger | Environment | Role variable |
 |---|---|---|---|
-| `ci.yml` | pull request, push to main | none | none |
+| `ci.yml` | pull request, push to main | none | none; runs `cellctl check-catalog` and every root's plan test |
 | `build.yml` | `workflow_dispatch` (image), optional deploy after | `production` on main, else `staging` | `BUILD_PUSH_ROLE_ARN`, plus `PUSH_PROD_ROLE_ARN` on production |
 | `deploy.yml` | `workflow_dispatch` and `workflow_call` (image, tag, env) | `staging` or `production` | `DEPLOY_ROLE_ARN` |
 | `ops-<job>.yml` | `workflow_dispatch` | `staging-ops` or `prod-ops` | `OPS_ROLE_ARN` |
 | `drift.yml` | daily schedule, `workflow_dispatch` | `staging-plan` and `prod-plan` | `PLAN_ROLE_ARN` |
 
 `deploy.yml` passes the `INTERNAL_DOMAIN` environment variable to cellctl.
-`drift.yml` runs `terraform plan -detailed-exitcode -lock=false` on the cell
-root for each environment and fails on drift. The plan itself goes nowhere:
+`drift.yml` runs `terraform plan -detailed-exitcode -lock=false` on every
+state from `cellctl stacks`, one matrix job each, and fails on drift. The plan itself goes nowhere:
 it names accounts, ARNs and domains, and workflow logs in a public repo are
 public. Reading it needs SSO. The fork identity values come from the
 environment's variables as `TF_VAR_*`, and the Cloudflare token from its
