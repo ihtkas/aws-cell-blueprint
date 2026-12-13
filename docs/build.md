@@ -209,9 +209,13 @@ for db-bootstrap, `cell:component`, and runs tasks with
 
 The `management` root activates `cell:env`, `cell:service` and
 `cell:component` as cost allocation tags. AWS accepts that only after it has
-seen the keys on a resource, so it is applied after the first cell apply.
-An Organizations tag policy on the root reports resources missing them; it
-denies nothing.
+seen the keys on a resource, so the first `management` apply targets
+everything else, and a second, full apply follows the first cell apply.
+An Organizations tag policy on the root defines the keys and the allowed
+`cell:env` values, and reports resources whose values or casing differ; it
+denies nothing. It doesn't report resources missing a tag: AWS checks that
+only for infrastructure-as-code deployments with the provider's tag policy
+validation turned on, which this build doesn't do.
 
 No tag lists the services on a shared resource: Cost Explorer can't group
 by a list, and the value would go stale. Which services share an instance is
@@ -281,7 +285,7 @@ group. Output `security_group_id`.
 service on the instance; reading the service module's secrets instead would
 make the two module calls depend on each other.
 
-`queue`: inputs `env`, `name`, `consumer_task_role_name`,
+`queue`: inputs `env`, `name`, `consumer`, `consumer_task_role_name`,
 `producer_task_role_names`, `visibility_timeout`, `alarm_topic_arn`. Creates
 the queue, its DLQ, both queue policies, the IAM policies on the consumer and
 producer roles, and the DLQ alarm. No outputs.

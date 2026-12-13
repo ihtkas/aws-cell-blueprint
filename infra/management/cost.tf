@@ -58,20 +58,19 @@ resource "aws_ce_anomaly_subscription" "email" {
   }
 }
 
-# Report-only: no enforced_for, so it never blocks a tagging call.
+# Report-only: no enforced_for, so it never blocks a tagging call. Resources
+# whose cell:* values or casing differ from it show as non-compliant.
 resource "aws_organizations_policy" "cell_tags" {
   name = "cell-tags"
   type = "TAG_POLICY"
   content = jsonencode({
     tags = {
       "cell:env" = {
-        tag_key                 = { "@@assign" = "cell:env" }
-        tag_value               = { "@@assign" = ["staging", "prod"] }
-        report_required_tag_for = { "@@assign" = local.tag_policy_resources }
+        tag_key   = { "@@assign" = "cell:env" }
+        tag_value = { "@@assign" = ["staging", "prod"] }
       }
       "cell:service" = {
-        tag_key                 = { "@@assign" = "cell:service" }
-        report_required_tag_for = { "@@assign" = local.tag_policy_resources }
+        tag_key = { "@@assign" = "cell:service" }
       }
       "cell:component" = {
         tag_key = { "@@assign" = "cell:component" }
@@ -83,17 +82,4 @@ resource "aws_organizations_policy" "cell_tags" {
 resource "aws_organizations_policy_attachment" "cell_tags" {
   policy_id = aws_organizations_policy.cell_tags.id
   target_id = aws_organizations_organization.this.roots[0].id
-}
-
-locals {
-  tag_policy_resources = [
-    "ec2:ALL_SUPPORTED",
-    "ecr:ALL_SUPPORTED",
-    "ecs:ALL_SUPPORTED",
-    "kms:ALL_SUPPORTED",
-    "rds:ALL_SUPPORTED",
-    "secretsmanager:ALL_SUPPORTED",
-    "sns:ALL_SUPPORTED",
-    "sqs:ALL_SUPPORTED",
-  ]
 }
