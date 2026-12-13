@@ -22,6 +22,7 @@ jobs:
           version: 2026.12.7
       - run: go vet ./...
       - run: go test ./...
+      - run: go run ./cmd/cellctl check-catalog
       - run: terraform fmt -check -recursive infra
       - name: terraform validate
         run: |
@@ -29,4 +30,8 @@ jobs:
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done
-      - run: terraform -chdir=infra/cell test
+      - name: terraform test
+        run: |
+          for root in platform data service; do
+            terraform -chdir="infra/cell/${root}" test
+          done
